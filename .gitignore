@@ -1,0 +1,52 @@
+# Ambientes e cache Python
+.pixi/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.ipynb_checkpoints/
+
+# Pesos de modelos (subir apenas em GitHub Releases se desejar)
+*.pt
+*.onnx
+*.engine
+runs/
+wandb/
+
+# Dados geoespaciais pesados e intermediários
+data/raw/
+data/interim/
+data/dataset_yolo/
+data/processed/
+data/outputs/*.gpkg
+data/outputs/*.parquet
+data/outputs/*.tif
+data/outputs/*.vrt
+
+# Mantém versionados os estilos leves do QGIS e o CSV resumo!
+!data/outputs/qgis_styles/
+!data/outputs/qgis_styles/*.qml
+!data/outputs/*.csv
+
+# Sistema / IDE
+.DS_Store
+.vscode/
+.idea/
+*.log
+
+# Correções específicas do workspace
+data/dataset/
+data/outputs/*.gpkg-shm
+data/outputs/*.gpkg-wal
+skills-lock.json
+.agents/
+.antigravity/
+.cursor/
+.windsurf/
+
+# Pastas pessoais de backup e projetos locais QGIS/IDE
+coisas-salvas/
+*.qgz
+*.qgs
+.geminiignore

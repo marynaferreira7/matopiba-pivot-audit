@@ -1,0 +1,108 @@
+[workspace]
+name = "matopiba-pivot-audit"
+version = "0.1.0"
+description = "YOLOv11l-seg active center-pivot segmentation and water-permit spatial audit in the Correntina River Basin (BA - MATOPIBA)"
+channels = ["conda-forge"]
+platforms = [{ platform = "linux-64", cuda = "13.2", linux = "6.1" }]
+
+[activation.env]
+PYTHONPATH = "."
+PYTORCH_CUDA_ALLOC_CONF = "expandable_segments:True"
+# Anti-hang GDAL/CURL config (HTTP/1.1 + no multiplex prevents Azure response_code=0 stalls)
+AWS_NO_SIGN_REQUEST = "YES"
+GDAL_CACHEMAX = "512"
+GDAL_HTTP_MULTIPLEX = "NO"
+GDAL_HTTP_VERSION = "1.1"
+GDAL_HTTP_TIMEOUT = "30"
+GDAL_HTTP_CONNECTTIMEOUT = "15"
+GDAL_HTTP_MAX_RETRY = "5"
+GDAL_HTTP_RETRY_DELAY = "2"
+GDAL_HTTP_RETRY_CODES = "429,500,502,503,504"
+GDAL_DISABLE_READDIR_ON_OPEN = "EMPTY_DIR"
+VSI_CACHE = "TRUE"
+VSI_CACHE_SIZE = "268435456"
+CPL_VSIL_CURL_ALLOWED_EXTENSIONS = ".tif,.tiff"
+
+[dependencies]
+python = "3.12.*"
+gdal = ">=3.9,<3.11"
+libgdal-arrow-parquet = "*"
+proj = "*"
+geos = "*"
+affine = ">=2.4"
+bottleneck = ">=1.4"
+rasterio = ">=1.4"
+rioxarray = ">=0.17"
+geopandas = ">=1.0"
+shapely = ">=2.0"
+pyproj = ">=3.6"
+fiona = "*"
+pyogrio = ">=0.10"
+pystac-client = ">=0.8"
+odc-stac = ">=0.3"
+planetary-computer = ">=1.0"
+scikit-learn = ">=1.5"
+scipy = ">=1.14"
+pyyaml = ">=6.0"
+tqdm = "*"
+pyarrow = ">=17.0"
+matplotlib = "*"
+dask = ">=2024.9"
+rich = ">=13.9"
+requests = ">=2.32"
+pillow = ">=10.0"
+openpyxl = "*"
+ruff = "*"
+
+[pypi-options]
+# Official PyTorch CUDA 13.2 (cu132) wheel index for Ada Lovelace (RTX 4060) + cuDNN 9
+extra-index-urls = ["https://download.pytorch.org/whl/cu132"]
+
+[pypi-dependencies]
+# Explicitly pin torch/torchvision to the cu132 index so uv never falls back to CPU wheels on PyPI
+torch = { version = "*", index = "https://download.pytorch.org/whl/cu132" }
+torchvision = { version = "*", index = "https://download.pytorch.org/whl/cu132" }
+ultralytics = "*"
+sahi = "*"
+
+[tasks]
+check-gpu = """python -c "
+import time, sys, torch
+print('=' * 68)
+print('MATOPIBA PIVOT AUDIT — NVIDIA CUDA / TENSOR CORE DIAGNOSTIC')
+print('=' * 68)
+print(f'PyTorch version      : {torch.__version__}')
+print(f'CUDA runtime version : {torch.version.cuda}')
+print(f'CUDA available       : {torch.cuda.is_available()}')
+print(f'cuDNN version        : {torch.backends.cudnn.version()}')
+if not torch.cuda.is_available():
+    print('ERROR: CUDA GPU not detected. Verify NVIDIA driver and cu132 wheels.', file=sys.stderr)
+    sys.exit(1)
+device = torch.device('cuda:0')
+props = torch.cuda.get_device_properties(device)
+print(f'GPU device           : {props.name}')
+print(f'Compute capability   : {props.major}.{props.minor}')
+print(f'Total VRAM           : {props.total_memory / (1024 ** 3):.2f} GiB')
+# Warmup + FP16 Tensor Core GEMM benchmark (4096 x 4096)
+a = torch.randn((4096, 4096), dtype=torch.float16, device=device)
+b = torch.randn((4096, 4096), dtype=torch.float16, device=device)
+_ = torch.matmul(a, b)
+torch.cuda.synchronize()
+t0 = time.perf_counter()
+c = torch.matmul(a, b)
+torch.cuda.synchronize()
+dt_ms = (time.perf_counter() - t0) * 1000.0
+tflops = (2.0 * (4096 ** 3)) / (dt_ms * 1e9)
+assert c.dtype == torch.float16 and torch.isfinite(c).all(), 'Invalid FP16 GEMM output!'
+print(f'FP16 Tensor Core GEMM: 4096x4096 in {dt_ms:.2f} ms (~{tflops:.2f} TFLOPS) [OK]')
+print('=' * 68)
+" """
+ingest = "python src/01_ingest_vectors.py --config configs/project_config.yaml"
+ingest-pivots = "python src/01_ingest_vectors.py --config configs/project_config.yaml --only-pivots"
+ingest-outorgas = "python src/01_ingest_vectors.py --config configs/project_config.yaml --only-outorgas"
+dataset = "python src/02_build_dataset.py --config configs/project_config.yaml"
+train = "python src/03_train_yolo.py --config configs/project_config.yaml"
+infer = "python src/04_infer_basin.py --config configs/project_config.yaml"
+analyze = "python src/05_conflict_analysis.py --config configs/project_config.yaml"
+maps = "python src/06_generate_maps.py --config configs/project_config.yaml"
+lint = "ruff check src/"
