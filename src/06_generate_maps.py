@@ -5,11 +5,12 @@ dual localization insets with QgsLayoutItemMapOverview, native quantitative synt
 and medallion North arrow from ``04b_pyqgis_build_layouts.py`` inside Conda ``qgis_ltr``.
 
 Outputs:
-  1. ``assets/01_bacia_corrente_overview.png`` — Rio Corrente Basin (BHO 764) macro audit map (01 / 05).
-  2. ``assets/02_case_audit_764629_sicar.png`` — Forensic Sentinel-2 RGB + SICAR zoom on 764629 (02 / 05).
-  3. ``assets/03_expansion_and_land_conversion.png`` — Post-ANA expansion (2022–2025) & Cerrado conversion (03 / 05).
-  4. ``assets/04_zoom_desmatamento_764417.png`` — Forensic zoom on post-2021 native conversion in 764417 (04 / 05).
-  5. ``assets/05_zoom_conflito_764952.png`` — Forensic water conflict zoom on 764952 (05 / 05).
+  1. ``assets/01_bacia_corrente_overview.png`` — Rio Corrente Basin (BHO 764) macro audit map (01 / 06).
+  2. ``assets/02_case_audit_764629_sicar.png`` — Forensic Sentinel-2 RGB + SICAR zoom on 764629 (02 / 06).
+  3. ``assets/03_expansion_and_land_conversion.png`` — Post-ANA expansion (2022–2025) & Cerrado conversion (03 / 06).
+  4. ``assets/04_zoom_desmatamento_764417.png`` — Forensic zoom on post-2021 native conversion in 764417 (04 / 06).
+  5. ``assets/05_zoom_conflito_764952.png`` — Forensic water conflict zoom on 764952 (05 / 06).
+  6. ``assets/06_dinamica_seca_2025_2026.png`` — Interannual dynamics Seca 2025 vs. Seca 2026 (06 / 06).
 """
 
 from __future__ import annotations
@@ -1364,7 +1365,7 @@ def build_plate1_overview(
     _add_scalebar_block(layout, main_map, scale_int=scale_val, units_per_seg_km=25.0, tech_html=tech_html_p1)
 
     # BLOCO 5 — CARIMBO ABNT
-    _add_abnt_stamp(layout, recorte_txt="BACIA DO RIO CORRENTE (BHO 764 — BA)", folha_txt="01 / 05")
+    _add_abnt_stamp(layout, recorte_txt="BACIA DO RIO CORRENTE (BHO 764 — BA)", folha_txt="01 / 06")
 
     layout.refresh()
     _center_scalebar_elem(layout, scale_val)
@@ -1753,7 +1754,7 @@ def build_plate2_case_zoom(
     _add_scalebar_block(layout, main_map, scale_int=scale_val, units_per_seg_km=1.0, tech_html=tech_html_p2)
 
     # BLOCO 5 — CARIMBO ABNT
-    _add_abnt_stamp(layout, recorte_txt=f"OTTOBACIA {target_cobacia} — {car_mun.upper()} / BA", folha_txt="02 / 05")
+    _add_abnt_stamp(layout, recorte_txt=f"OTTOBACIA {target_cobacia} — {car_mun.upper()} / BA", folha_txt="02 / 06")
 
     layout.refresh()
     _center_scalebar_elem(layout, scale_val)
@@ -2063,7 +2064,7 @@ def build_plate3_expansion_esg(
     _add_abnt_stamp(
         layout,
         recorte_txt="EXPANSÃO IRRIGADA & CONVERSÃO DE SOLO (2022–2025)",
-        folha_txt="03 / 05",
+        folha_txt="03 / 06",
         recorte_pt=6.7,
     )
 
@@ -2400,7 +2401,7 @@ def build_plate4_deforestation_zoom(
     _add_abnt_stamp(
         layout,
         recorte_txt=f"OTTOBACIA {target_cobacia} — CORRENTINA / BA (ESG)",
-        folha_txt="04 / 05",
+        folha_txt="04 / 06",
         recorte_pt=7.1,
     )
 
@@ -2806,8 +2807,276 @@ def build_plate5_water_conflict_zoom(
     _add_abnt_stamp(
         layout,
         recorte_txt=f"OTTOBACIA {target_cobacia} — CORRENTINA / BA (CONFLITO)",
-        folha_txt="05 / 05",
+        folha_txt="05 / 06",
         recorte_pt=6.8,
+    )
+
+    layout.refresh()
+    _center_scalebar_elem(layout, scale_val)
+    _export_png_300dpi(layout, out_png)
+
+
+# ---------------------------------------------------------------------------
+# 11. Plate 6 — Dinâmica Interanual Seca 2025 vs. Seca 2026 (BHO 764)
+# ---------------------------------------------------------------------------
+def build_plate6_temporal_diff_2025_2026(
+    project: QgsProject,
+    diff_gpkg: Path,
+    hidro_gpkg: Path,
+    rgb_2026_vrt_path: Path,
+    north_svg_path: Path,
+    out_png: Path,
+    target_cobacia: str = "764267",
+) -> None:
+    if not diff_gpkg.is_file():
+        raise FileNotFoundError(f"GeoPackage temporal nao encontrado: {diff_gpkg}. Rode 07_temporal_diff.py antes.")
+
+    project.clear()
+    project.setCrs(QgsCoordinateReferenceSystem(CRS_METRIC))
+
+    otto = _load_gpkg(diff_gpkg, "ottobacias_delta_2025_2026", "OTTOBACIAS (Δ DEMANDA)")
+    pivots = _load_gpkg(diff_gpkg, "pivos_dinamica_2025_2026", "DINÂMICA 2025 → 2026")
+    basin_border = _build_basin_outer_boundary(otto)
+    hidro_p6, _ = _load_ibge_hydrography_layer(hidro_gpkg, faint=True)
+
+    # Stats computation across all 2026 pivots + hotspot cluster inside 764267
+    dyn_stats: dict[str, dict[str, float]] = {
+        k: {"n": 0, "area": 0.0, "ddem": 0.0}
+        for k in ("NOVO_2026", "REATIVADO_2026", "PERSISTENTE_ATIVO", "DESATIVADO_POUSIO", "PERSISTENTE_POUSIO")
+    }
+    hotspot_cands: list[tuple[float, float, float]] = []
+    tot_n = 0
+    tot_area = 0.0
+    tot_ddem = 0.0
+
+    for f in pivots.getFeatures():
+        dyn = str(f["dinamica_2025_2026"] or "")
+        area_v = float(f["area_ha"] or 0.0)
+        ddem_v = float(f["delta_demanda_m3_h"] or 0.0)
+        tot_n += 1
+        tot_area += area_v
+        tot_ddem += ddem_v
+        if dyn in dyn_stats:
+            dyn_stats[dyn]["n"] += 1
+            dyn_stats[dyn]["area"] += area_v
+            dyn_stats[dyn]["ddem"] += ddem_v
+        if str(f["cobacia"] or "") == target_cobacia and dyn in ("NOVO_2026", "REATIVADO_2026"):
+            g = f.geometry()
+            if g is not None and not g.isEmpty():
+                c = g.centroid().asPoint()
+                hotspot_cands.append((float(c.x()), float(c.y()), max(ddem_v, 0.0)))
+
+    # Graduated Ottobacia renderer by delta_demanda_m3_h
+    otto_root = QgsRuleBasedRenderer.Rule(None)
+    otto_specs = [
+        ("<= 0 m³/h", "coalesce(\"delta_demanda_m3_h\", 0) <= 0", "#F1F5F9", "#CBD5E1", "0.12"),
+        ("0–2.000 m³/h", "\"delta_demanda_m3_h\" > 0 AND \"delta_demanda_m3_h\" <= 2000", "#FEF08A", "#94A3B8", "0.16"),
+        ("2.000–8.000 m³/h", "\"delta_demanda_m3_h\" > 2000 AND \"delta_demanda_m3_h\" <= 8000", "#FB923C", "#94A3B8", "0.18"),
+        ("> 8.000 (Crítico)", "\"delta_demanda_m3_h\" > 8000", "#B91C1C", "#7F1D1D", "0.24"),
+    ]
+    for lbl, expr, f_hex, o_hex, o_w in otto_specs:
+        otto_root.appendChild(
+            QgsRuleBasedRenderer.Rule(
+                QgsFillSymbol.createSimple({"color": f_hex, "outline_color": o_hex, "outline_width": o_w, "outline_width_unit": "MM"}),
+                0, 0, expr, lbl,
+            )
+        )
+    otto.setRenderer(QgsRuleBasedRenderer(otto_root))
+
+    # Categorized pivot renderer by dinamica_2025_2026
+    dyn_specs = [
+        ("NOVO_2026", f"Novo 2026 ({int(dyn_stats['NOVO_2026']['n'])})", "#E11D48", "#881337", "0.24", "#E11D48"),
+        ("REATIVADO_2026", f"Reativado 2026 ({int(dyn_stats['REATIVADO_2026']['n'])})", "#F59E0B", "#B45309", "0.18", "#F59E0B"),
+        ("PERSISTENTE_ATIVO", f"Persist. Ativo ({int(dyn_stats['PERSISTENTE_ATIVO']['n'])})", "#10B981", "#047857", "0.14", "#10B981"),
+        ("DESATIVADO_POUSIO", f"Desativado ({int(dyn_stats['DESATIVADO_POUSIO']['n'])})", "#0EA5E9", "#0369A1", "0.14", "#0EA5E9"),
+        ("PERSISTENTE_POUSIO", f"Persist. Pousio ({int(dyn_stats['PERSISTENTE_POUSIO']['n'])})", "148,163,184,165", "#64748B", "0.10", "#94A3B8"),
+    ]
+    piv_root = QgsRuleBasedRenderer.Rule(None)
+    for code, lbl, f_hex, o_hex, o_w, _ in dyn_specs:
+        piv_root.appendChild(
+            QgsRuleBasedRenderer.Rule(
+                QgsFillSymbol.createSimple({"color": f_hex, "outline_color": o_hex, "outline_width": o_w, "outline_width_unit": "MM"}),
+                0, 0, f"\"dinamica_2025_2026\" = '{code}'", lbl,
+            )
+        )
+    pivots.setRenderer(QgsRuleBasedRenderer(piv_root))
+
+    # Legend proxy for pivots (crisp opaque swatches)
+    piv_leg = QgsVectorLayer(f"Polygon?crs={CRS_METRIC}", "DINÂMICA 2025 → 2026", "memory")
+    pl_root = QgsRuleBasedRenderer.Rule(None)
+    for _, lbl, _, o_hex, o_w, solid_hex in dyn_specs:
+        pl_root.appendChild(
+            QgsRuleBasedRenderer.Rule(
+                QgsFillSymbol.createSimple({"color": solid_hex, "outline_color": o_hex, "outline_width": o_w, "outline_width_unit": "MM"}),
+                0, 0, "TRUE", lbl,
+            )
+        )
+    piv_leg.setRenderer(QgsRuleBasedRenderer(pl_root))
+
+    # Inset 1: 764267 location in Basin 764
+    otto_inset = _load_gpkg(diff_gpkg, "ottobacias_delta_2025_2026", "_inset_otto_p6")
+    oi_root = QgsRuleBasedRenderer.Rule(None)
+    oi_root.appendChild(
+        QgsRuleBasedRenderer.Rule(
+            QgsFillSymbol.createSimple({"color": "#E11D48", "outline_color": "#881337", "outline_width": "0.28", "outline_width_unit": "MM"}),
+            0, 0, f"\"cobacia\" = '{target_cobacia}'", f"Ottobacia {target_cobacia}",
+        )
+    )
+    oi_root.appendChild(
+        QgsRuleBasedRenderer.Rule(
+            QgsFillSymbol.createSimple({"color": "#E2E8F0", "outline_color": "#CBD5E1", "outline_width": "0.10", "outline_width_unit": "MM"}),
+            0, 0, f"\"cobacia\" <> '{target_cobacia}'", "Bacia 764",
+        )
+    )
+    otto_inset.setRenderer(QgsRuleBasedRenderer(oi_root))
+
+    # Inset 2: Sentinel-2 2026 RGB + hollow colored dynamics over densest 764267 cluster
+    if not rgb_2026_vrt_path.is_file():
+        raise FileNotFoundError(f"VRT Sentinel-2 2026 nao encontrado: {rgb_2026_vrt_path}")
+    s2_2026 = QgsRasterLayer(str(rgb_2026_vrt_path), "_s2_2026_rgb")
+    if not s2_2026.isValid():
+        raise RuntimeError(f"Raster VRT 2026 invalido: {rgb_2026_vrt_path}")
+    _apply_s2_true_color_renderer(s2_2026, vmin=120.0, vmax=2350.0, gamma=1.75)
+
+    piv_zoom = _load_gpkg(diff_gpkg, "pivos_dinamica_2025_2026", "_zoom_p6")
+    pz_root = QgsRuleBasedRenderer.Rule(None)
+    for code, lbl, _, _, _, solid_hex in dyn_specs:
+        lw = 0.62 if code in ("NOVO_2026", "REATIVADO_2026") else 0.45
+        halo_w = 0.95 if code in ("NOVO_2026", "REATIVADO_2026") else 0.72
+        pz_root.appendChild(
+            QgsRuleBasedRenderer.Rule(
+                _make_hollow_outline_symbol(solid_hex, lw, "solid", "#0F172A", halo_w, 175),
+                0, 0, f"\"dinamica_2025_2026\" = '{code}'", lbl,
+            )
+        )
+    piv_zoom.setRenderer(QgsRuleBasedRenderer(pz_root))
+
+    hotspot_cx, hotspot_cy = 480000.0, 8500000.0
+    if hotspot_cands:
+        best_sc = (-1, -1.0)
+        best_nbrs = hotspot_cands[:1]
+        r2 = 4000.0 * 4000.0
+        for cx, cy, _ in hotspot_cands:
+            nbrs = [p for p in hotspot_cands if (p[0] - cx) ** 2 + (p[1] - cy) ** 2 <= r2]
+            sc = (len(nbrs), sum(p[2] for p in nbrs))
+            if sc > best_sc:
+                best_sc = sc
+                best_nbrs = nbrs
+        hotspot_cx = sum(p[0] for p in best_nbrs) / len(best_nbrs)
+        hotspot_cy = sum(p[1] for p in best_nbrs) / len(best_nbrs)
+    zoom_rect_764267 = QgsRectangle(hotspot_cx - 4200.0, hotspot_cy - 4200.0, hotspot_cx + 4200.0, hotspot_cy + 4200.0)
+
+    for lyr in (otto, basin_border, hidro_p6, pivots, piv_leg, otto_inset, s2_2026, piv_zoom):
+        if lyr is not None:
+            project.addMapLayer(lyr, True)
+
+    layout = QgsPrintLayout(project)
+    layout.initializeDefaults()
+    layout.setName("06_Dinamica_Seca_2025_2026")
+    page = layout.pageCollection().page(0)
+    page.setPageSize("A4", _enum(QgsLayoutItemPage, "Orientation.Landscape", "Landscape"))
+
+    # ABNT External Border & Column Divider (Block 3 starts at Y=104.5 to accommodate 5 compact rows cleanly)
+    _add_rect(layout, 0.0, 0.0, PAGE_W, PAGE_H, fill_hex="#FFFFFF", stroke_hex="#FFFFFF", stroke_mm=0.0)
+    _add_rect(layout, 6.0, 6.0, 285.0, 198.0, fill_hex=None, stroke_hex="#000000", stroke_mm=0.45)
+    _add_line(layout, COL_X, 6.0, COL_X, 204.0, stroke_hex="#000000", stroke_mm=0.38)
+    for y_div in (50.5, 104.5, 133.5, 168.5):
+        _add_line(layout, COL_X, y_div, COL_X + COL_W, y_div, stroke_hex="#0F172A", stroke_mm=0.28)
+
+    # Left Map Frame (same macro extent 1:1.900.000 as Plate 1)
+    main_map = QgsLayoutItemMap(layout)
+    main_map.setId("Mapa_Principal")
+    main_map.attemptMove(QgsLayoutPoint(MAIN_MAP_X, MAIN_MAP_Y, MM_UNIT))
+    main_map.attemptResize(QgsLayoutSize(MAIN_MAP_W, MAIN_MAP_H, MM_UNIT))
+    main_map.setCrs(QgsCoordinateReferenceSystem(CRS_METRIC))
+    main_map.setKeepLayerSet(True)
+    main_map.setLayers([lyr for lyr in (pivots, hidro_p6, basin_border, otto) if lyr is not None])
+    main_map.setFrameEnabled(True)
+    main_map.setFrameStrokeWidth(QgsLayoutMeasurement(0.32, MM_UNIT))
+    main_map.setFrameStrokeColor(QColor("#0F172A"))
+    main_map.setBackgroundEnabled(True)
+    main_map.setBackgroundColor(QColor("#F8FAFC"))
+
+    ext = QgsRectangle(otto.extent())
+    ext.scale(1.16)
+    ext_fit = _fit_extent_aspect(ext, MAIN_MAP_W, MAIN_MAP_H)
+    main_map.setExtent(ext_fit)
+    layout.addLayoutItem(main_map)
+    layout.setReferenceMap(main_map)
+
+    _configure_geo_grid_horizontal(main_map, project, ext_fit, interval_deg=0.5, precision=1, draw_lines=True)
+    _add_medallion_north_arrow(layout, main_map, north_svg_path)
+
+    # BLOCO 1 — LOCALIZAÇÃO (764267 na Bacia + Zoom S2 2026 em 764267)
+    ext_b764 = QgsRectangle(otto_inset.extent())
+    ext_b764.scale(1.08)
+    _build_localizacao_insets(
+        layout=layout,
+        main_map=main_map,
+        lyr_left=[otto_inset],
+        ext_left=ext_b764,
+        title_left=f"Ottobacia {target_cobacia} (BHO)",
+        lyr_right=[piv_zoom, s2_2026],
+        ext_right=zoom_rect_764267,
+        title_right=f"Zoom S2 2026 — {target_cobacia}",
+        block_title=f"LOCALIZAÇÃO / FOCO {target_cobacia}",
+        overview_target="right",
+    )
+
+    # BLOCO 2 — LEGENDA E CONVENÇÕES (Y=50.5..104.5, H=54.0 mm)
+    _add_block_header(layout, "LEGENDA E CONVENÇÕES", COL_X, 50.5, COL_W, h=4.6)
+    p6_leg_specs = [
+        ("DINÂMICA DOS PIVÔS (2025 → 2026)", [piv_leg], 57.0, 14.5),
+        ("OTTOBACIAS (Δ DEMANDA HÍDRICA)", [otto], 81.5, 11.5),
+    ]
+    for sub_title, sub_lyrs, y_title, h_leg in p6_leg_specs:
+        _add_label(
+            layout, sub_title, COL_X + 2.0, y_title, COL_W - 3.6, 2.6,
+            size_pt=6.7, bold=True, color_hex="#0F172A", halign=ALIGN_LEFT, valign=ALIGN_TOP, margin_x=0.0, margin_y=0.0,
+        )
+        _add_custom_legend(
+            layout, x=COL_X + 2.0, y=y_title + 3.9, w=COL_W - 3.6, h=h_leg,
+            layers=sub_lyrs, font_pt=6.3, sym_w=3.8, sym_h=1.8, sym_margin_top=0.50, column_count=2, show_layer_titles=False,
+        )
+
+    # BLOCO 3 — SÍNTESE INTERANUAL 2025 → 2026 (Y=104.5..133.5, 5 compact rows)
+    _add_block_header(layout, "SÍNTESE INTERANUAL 2025 → 2026", COL_X, 104.5, COL_W, h=4.4)
+    n_novos = int(dyn_stats["NOVO_2026"]["n"])
+    ddem_novos = dyn_stats["NOVO_2026"]["ddem"]
+    n_reat = int(dyn_stats["REATIVADO_2026"]["n"])
+    ddem_reat = dyn_stats["REATIVADO_2026"]["ddem"]
+    n_desat = int(dyn_stats["DESATIVADO_POUSIO"]["n"])
+    ddem_desat = dyn_stats["DESATIVADO_POUSIO"]["ddem"]
+
+    rows_p6 = [
+        ("Total 2026", f"{fmt_int(tot_n)} pivôs | {fmt_br(tot_area / 1000.0, 1)}k ha", "#0F172A"),
+        ("Novos 2026", f"{fmt_int(n_novos)} pivôs | +{fmt_br(ddem_novos, 0)} m³/h", "#E11D48"),
+        ("Reativados 2026", f"{fmt_int(n_reat)} pivôs | +{fmt_br(ddem_reat, 0)} m³/h", "#D97706"),
+        ("Desativados / Pousio", f"{fmt_int(n_desat)} pivôs | {fmt_br(ddem_desat, 0)} m³/h", "#0284C7"),
+        ("Saldo de Demanda", f"{'+' if tot_ddem > 0 else ''}{fmt_br(tot_ddem, 0)} m³/h", "#B91C1C"),
+    ]
+    _add_native_stats_table(
+        layout, x=COL_X + 1.5, y_start=109.4, w=COL_W - 3.0, rows_spec=rows_p6, lbl_ratio=0.45, val_pt=6.9, lbl_pt=6.9, row_h=4.6
+    )
+
+    # BLOCO 4 — ESCALA E ESPECIFICAÇÕES (Y=133.5..168.5)
+    scale_val = int(round(main_map.scale() / 10_000.0) * 10_000)
+    tech_html_p6 = """
+    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 7.1pt; line-height: 1.18; color: #1E293B;">
+      <b>Projeção:</b> UTM Fuso 23S (SIRGAS 2000 / EPSG:31983)<br/>
+      <b>Grade:</b> Coordenadas Geográficas WGS 84<br/>
+      <b>Matching Temporal:</b> STRtree IoU &ge; 0,25 (2025 vs. 2026)<br/>
+      <b>Sensores/Base:</b> Sentinel-2 (2025/2026), ANA, INEMA, IBGE
+    </div>
+    """
+    _add_scalebar_block(layout, main_map, scale_int=scale_val, units_per_seg_km=25.0, tech_html=tech_html_p6)
+
+    # BLOCO 5 — CARIMBO ABNT
+    _add_abnt_stamp(
+        layout,
+        recorte_txt="DINÂMICA INTERANUAL — SECA 2025 vs. SECA 2026",
+        folha_txt="06 / 06",
+        recorte_pt=6.7,
     )
 
     layout.refresh()
@@ -2825,6 +3094,8 @@ def _resolve_paths_from_yaml_light(config_path: Path) -> tuple[Path, Path, Path]
     if config_path.is_file():
         for raw_line in config_path.read_text(encoding="utf-8").splitlines():
             line = raw_line.strip()
+            if line.startswith("campaigns:"):
+                break
             if line.startswith("audit_gpkg:"):
                 audit_gpkg = Path(line.split(":", 1)[1].strip().strip('"').strip("'"))
             elif line.startswith("raw_gpkg:"):
@@ -2847,6 +3118,12 @@ def main() -> None:
     audit_gpkg, inputs_gpkg, rgb_vrt = _resolve_paths_from_yaml_light(args.config)
     hidro_gpkg = Path("data/raw/external/hidrografia_bho_764.gpkg").resolve()
     worldcover_vrt = Path("data/interim/worldcover/esa_worldcover_2021_10m_wgs84.vrt").resolve()
+    diff_gpkg = Path("data/outputs/temporal_diff_2025_2026.gpkg").resolve()
+    rgb_2026_vrt = Path("data/interim/s2_infer_2026/correntina_2026_true_color_rgb.vrt").resolve()
+    if not rgb_2026_vrt.is_file():
+        fallback_2026 = Path("data/interim/s2_infer_2026/s2_correntina_2026_rgbnir_epsg31983_10m.vrt").resolve()
+        if fallback_2026.is_file():
+            rgb_2026_vrt = fallback_2026
     if not audit_gpkg.is_file():
         raise FileNotFoundError(f"GeoPackage de auditoria nao encontrado: {audit_gpkg}. Rode --step analyze antes.")
 
@@ -2869,43 +3146,59 @@ def main() -> None:
             north_svg_path=north_svg_path,
             out_png=assets_dir / "01_bacia_corrente_overview.png",
         )
-        build_plate2_case_zoom(
-            project=project,
-            audit_gpkg=audit_gpkg,
-            rgb_vrt_path=rgb_vrt,
-            north_svg_path=north_svg_path,
-            out_png=assets_dir / "02_case_audit_764629_sicar.png",
-            target_cobacia="764629",
-            tight_buffer_m=550.0,
-        )
-        build_plate3_expansion_esg(
-            project=project,
-            audit_gpkg=audit_gpkg,
-            hidro_gpkg=hidro_gpkg,
-            rgb_vrt_path=rgb_vrt,
-            north_svg_path=north_svg_path,
-            out_png=assets_dir / "03_expansion_and_land_conversion.png",
-        )
-        build_plate4_deforestation_zoom(
-            project=project,
-            audit_gpkg=audit_gpkg,
-            rgb_vrt_path=rgb_vrt,
-            worldcover_vrt_path=worldcover_vrt,
-            north_svg_path=north_svg_path,
-            out_png=assets_dir / "04_zoom_desmatamento_764417.png",
-            target_cobacia="764417",
-            buffer_m=750.0,
-        )
-        build_plate5_water_conflict_zoom(
-            project=project,
-            audit_gpkg=audit_gpkg,
-            hidro_gpkg=hidro_gpkg,
-            rgb_vrt_path=rgb_vrt,
-            north_svg_path=north_svg_path,
-            out_png=assets_dir / "05_zoom_conflito_764952.png",
-            target_cobacia="764952",
-            buffer_m=800.0,
-        )
+        if rgb_vrt.is_file():
+            build_plate2_case_zoom(
+                project=project,
+                audit_gpkg=audit_gpkg,
+                rgb_vrt_path=rgb_vrt,
+                north_svg_path=north_svg_path,
+                out_png=assets_dir / "02_case_audit_764629_sicar.png",
+                target_cobacia="764629",
+                tight_buffer_m=550.0,
+            )
+            build_plate3_expansion_esg(
+                project=project,
+                audit_gpkg=audit_gpkg,
+                hidro_gpkg=hidro_gpkg,
+                rgb_vrt_path=rgb_vrt,
+                north_svg_path=north_svg_path,
+                out_png=assets_dir / "03_expansion_and_land_conversion.png",
+            )
+            build_plate4_deforestation_zoom(
+                project=project,
+                audit_gpkg=audit_gpkg,
+                rgb_vrt_path=rgb_vrt,
+                worldcover_vrt_path=worldcover_vrt,
+                north_svg_path=north_svg_path,
+                out_png=assets_dir / "04_zoom_desmatamento_764417.png",
+                target_cobacia="764417",
+                buffer_m=750.0,
+            )
+            build_plate5_water_conflict_zoom(
+                project=project,
+                audit_gpkg=audit_gpkg,
+                hidro_gpkg=hidro_gpkg,
+                rgb_vrt_path=rgb_vrt,
+                north_svg_path=north_svg_path,
+                out_png=assets_dir / "05_zoom_conflito_764952.png",
+                target_cobacia="764952",
+                buffer_m=800.0,
+            )
+        else:
+            print(
+                f"[PyQGIS] Aviso: VRT Sentinel-2 2025 ausente ({rgb_vrt}); pulando Folhas 02-05 (PNGs existentes em assets/ preservados).",
+                flush=True,
+            )
+        if diff_gpkg.is_file():
+            build_plate6_temporal_diff_2025_2026(
+                project=project,
+                diff_gpkg=diff_gpkg,
+                hidro_gpkg=hidro_gpkg,
+                rgb_2026_vrt_path=rgb_2026_vrt,
+                north_svg_path=north_svg_path,
+                out_png=assets_dir / "06_dinamica_seca_2025_2026.png",
+                target_cobacia="764267",
+            )
     finally:
         QgsProject.instance().clear()
         qgs.exitQgis()

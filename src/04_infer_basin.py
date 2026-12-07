@@ -5,7 +5,7 @@ from __future__ import annotations
 import argparse
 from pathlib import Path
 
-from src.pipeline_pivos import infer_basin, load_project_config
+from src.pipeline_pivos import apply_campaign_overrides, infer_basin, load_project_config
 
 
 def parse_args() -> argparse.Namespace:
@@ -24,12 +24,19 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Optional path to trained YOLOv11 .pt weights.",
     )
+    parser.add_argument(
+        "--campaign",
+        type=str,
+        default=None,
+        help="Optional annual campaign key from configs/project_config.yaml (e.g., 2025, 2026).",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     cfg = load_project_config(args.config)
+    cfg = apply_campaign_overrides(cfg, args.campaign)
     infer_basin(cfg, weights_path=args.weights)
 
 

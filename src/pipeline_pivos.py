@@ -91,6 +91,54 @@ def load_project_config(config_path: Path) -> dict[str, Any]:
     return cfg
 
 
+def apply_campaign_overrides(cfg: dict[str, Any], campaign: str | None) -> dict[str, Any]:
+    """Sobrescreve em memória janela temporal, corte de vigência e paths a partir de ``cfg['campaigns']``."""
+    if not campaign:
+        return cfg
+
+    import copy
+
+    raw_campaigns = cfg.get("campaigns") or {}
+    campaigns_map = {str(k): v for k, v in raw_campaigns.items() if isinstance(v, dict)}
+    camp_key = str(campaign).strip()
+    if camp_key not in campaigns_map:
+        avail = ", ".join(sorted(campaigns_map.keys())) or "(nenhuma)"
+        raise ValueError(f"Campanha '{camp_key}' não encontrada em configs/project_config.yaml (disponíveis: {avail}).")
+
+    camp_cfg = campaigns_map[camp_key]
+    out_cfg = copy.deepcopy(cfg)
+    stac_cfg = out_cfg.setdefault("stac", {})
+    audit_cfg = out_cfg.setdefault("audit", {})
+    paths_cfg = out_cfg.setdefault("paths", {})
+
+    if "date_range" in camp_cfg:
+        stac_cfg["infer_date_range"] = str(camp_cfg["date_range"])
+    if "vigencia_cutoff" in camp_cfg:
+        audit_cfg["vigencia_cutoff"] = str(camp_cfg["vigencia_cutoff"])
+
+    path_keys = (
+        "s2_infer_dir",
+        "inference_mosaic_vrt",
+        "correntina_true_color_rgb_vrt",
+        "detected_pivots_gpkg",
+        "audit_gpkg",
+        "audit_subbasin_parquet",
+        "audit_subbasin_csv",
+    )
+    for pkey in path_keys:
+        if pkey in camp_cfg:
+            paths_cfg[pkey] = str(camp_cfg[pkey])
+
+    LOGGER.info(
+        "Campanha '%s' ativada: infer_date_range=%s | vigencia_cutoff=%s | audit_gpkg=%s",
+        camp_key,
+        stac_cfg.get("infer_date_range"),
+        audit_cfg.get("vigencia_cutoff"),
+        paths_cfg.get("audit_gpkg"),
+    )
+    return out_cfg
+
+
 def _extract_largest_polygon(geom: BaseGeometry | None) -> Polygon | None:
     """Extrai o maior Polygon válido de geometrias compostas."""
     if geom is None or geom.is_empty:
@@ -424,7 +472,7 @@ def _build_single_band_raw_vrt(
             f"Nenhum arquivo bruto '*_{band_name}.tif' encontrado em {s2_dir}."
         )
 
-    out_vrt = s2_dir / f"s2_correntina_2025_{band_name}_{target_crs.replace(':', '_')}_{int(resolution_m)}m.vrt"
+    out_vrt = s2_dir / f"{s2_dir.name}_{band_name}_{target_crs.replace(':', '_')}_{int(resolution_m)}m.vrt"
     warped_vrts: list[str] = []
     for tif in band_tifs:
         tile_vrt = s2_dir / f"{tif.stem}_{target_crs.replace(':', '_')}_{int(resolution_m)}m.vrt"
@@ -1901,9 +1949,10 @@ def audit_water_permits(cfg: dict[str, Any]) -> Path:
             ana_j = gpd.sjoin(ana_cent, ottobacias[["geometry"]], how="inner", predicate="within")
             ana_in_basin = pivots_ana.iloc[ana_j["_ana_idx"].unique()].reset_index(drop=True)
 
-        cov_vrt = s2_infer_dir / f"s2_correntina_2025_B04_{crs_metric.replace(':', '_')}_10m.vrt"
+        cov_vrt = s2_infer_dir / f"{s2_infer_dir.name}_B04_{crs_metric.replace(':', '_')}_10m.vrt"
         if not cov_vrt.is_file():
-            cov_vrt = Path(paths["inference_mosaic_vrt"])
+            legacy_cov_vrt = s2_infer_dir / f"s2_correntina_2025_B04_{crs_metric.replace(':', '_')}_10m.vrt"
+            cov_vrt = legacy_cov_vrt if legacy_cov_vrt.is_file() else Path(paths["inference_mosaic_vrt"])
 
         ana_covered_geoms: list[BaseGeometry] = []
         if cov_vrt.is_file() and not ana_in_basin.empty:
@@ -2042,6 +2091,34 @@ def audit_water_permits(cfg: dict[str, Any]) -> Path:
     if vencidas_layer is not None:
         outorgas_vencidas = _prepare_permits_df(gpd.read_file(raw_gpkg, layer=vencidas_layer, engine="pyogrio"))
         LOGGER.info("Outorgas de irrigação VENCIDAS (%s): %d pontos.", vencidas_layer, len(outorgas_vencidas))
+
+    # Reavaliação de vigência para campanhas posteriores a 2025-08-01 (mantém NaT como vigente, igual ao Módulo 01)
+    vigencia_cutoff_raw = audit_cfg.get("vigencia_cutoff")
+    if vigencia_cutoff_raw and not outorgas.empty and "valid_until" in outorgas.columns:
+        cutoff_ts = pd.to_datetime(vigencia_cutoff_raw, errors="coerce")
+        if pd.notna(cutoff_ts) and cutoff_ts > pd.Timestamp("2025-08-01"):
+            valid_dt = pd.to_datetime(outorgas["valid_until"], dayfirst=True, errors="coerce")
+            expired_mask = valid_dt.notna() & (valid_dt < cutoff_ts)
+            n_newly_expired = int(expired_mask.sum())
+            if n_newly_expired > 0:
+                newly_expired = outorgas.loc[expired_mask].copy()
+                if "vigente" in newly_expired.columns:
+                    newly_expired["vigente"] = False
+                outorgas = outorgas.loc[~expired_mask].reset_index(drop=True)
+                if outorgas_vencidas.empty:
+                    outorgas_vencidas = newly_expired.reset_index(drop=True)
+                else:
+                    outorgas_vencidas = gpd.GeoDataFrame(
+                        pd.concat([outorgas_vencidas, newly_expired], ignore_index=True),
+                        crs=crs_metric,
+                    )
+            LOGGER.info(
+                "Corte de vigência (%s): %d outorgas expiraram após 2025-08-01 e foram movidas para VENCIDAS (%d vigentes | %d vencidas).",
+                cutoff_ts.strftime("%Y-%m-%d"),
+                n_newly_expired,
+                len(outorgas),
+                len(outorgas_vencidas),
+            )
 
     # Distância à outorga VIGENTE mais próxima
     if outorgas.empty or pivots.empty:
@@ -2535,12 +2612,19 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help="Ignora checkpoints anteriores (last.pt) e inicia treinamento do zero.",
     )
+    parser.add_argument(
+        "--campaign",
+        type=str,
+        default=None,
+        help="Campanha anual opcional definida em configs/project_config.yaml (ex.: 2025, 2026).",
+    )
     return parser.parse_args()
 
 
 def main() -> None:
     args = parse_args()
     cfg = load_project_config(args.config)
+    cfg = apply_campaign_overrides(cfg, args.campaign)
 
     if args.step in ("ingest", "all"):
         mod_ingest = importlib.import_module("src.01_ingest_vectors")

@@ -55,6 +55,8 @@ Pipeline modular em Python para detecção e segmentação geométrica de pivôs
 
 ![Zoom Pericial de Conflito e Sobrecarga Hídrica — Ottobacia 764952](assets/05_zoom_conflito_764952.png)
 
+![Dinâmica Interanual — Seca 2025 vs. Seca 2026](assets/06_dinamica_seca_2025_2026.png)
+
 ---
 
 ## 2. Arquitetura do Pipeline

@@ -259,3 +259,25 @@ audit:
   pumping_hours_per_day: 20.0
   outorga_nearest_max_distance_m: 3000.0
   irrigation_days_per_month: 30
+
+campaigns:
+  "2025":
+    date_range: "2025-06-01/2025-09-30"
+    vigencia_cutoff: "2025-08-01"
+    s2_infer_dir: "data/interim/s2_infer"
+    inference_mosaic_vrt: "data/interim/s2_infer/s2_correntina_2025_rgbnir_epsg31983_10m.vrt"
+    correntina_true_color_rgb_vrt: "data/interim/s2_infer/correntina_true_color_rgb.vrt"
+    detected_pivots_gpkg: "data/outputs/detected_pivots_correntina.gpkg"
+    audit_gpkg: "data/outputs/correntina_pivot_audit.gpkg"
+    audit_subbasin_parquet: "data/outputs/correntina_ottobacias_ranking.parquet"
+    audit_subbasin_csv: "data/outputs/correntina_ottobacias_ranking.csv"
+  "2026":
+    date_range: "2026-06-01/2026-09-30"
+    vigencia_cutoff: "2026-08-01"
+    s2_infer_dir: "data/interim/s2_infer_2026"
+    inference_mosaic_vrt: "data/interim/s2_infer_2026/s2_correntina_2026_rgbnir_epsg31983_10m.vrt"
+    correntina_true_color_rgb_vrt: "data/interim/s2_infer_2026/correntina_2026_true_color_rgb.vrt"
+    detected_pivots_gpkg: "data/outputs/campaign_2026/detected_pivots_correntina_2026.gpkg"
+    audit_gpkg: "data/outputs/campaign_2026/correntina_pivot_audit_2026.gpkg"
+    audit_subbasin_parquet: "data/outputs/campaign_2026/correntina_ottobacias_ranking_2026.parquet"
+    audit_subbasin_csv: "data/outputs/campaign_2026/correntina_ottobacias_ranking_2026.csv"
