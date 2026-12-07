@@ -4,62 +4,68 @@ Pipeline modular em Python para detecção e segmentação geométrica de pivôs
 
 ---
 
-## 1. Principais Resultados da Auditoria (Bacia do Rio Corrente — Prefixo `764`)
+## 1. Linha de Base — Auditoria Hídrica, ESG e Fundiária (Seca 2025)
 
-### 1.1 Performance de Visão Computacional e Refinamento Orbital (`YOLOv11l-seg` + `ESA WorldCover 10m`)
-- **Convergência do Modelo**: `yolo11l-seg` treinado em Sentinel-2 RGB True Color (`Mask mAP50 = 0.887`, `F1 = 0.84`), alcançando **99,0% de recuperação (`619 / 625`)** sobre os pivôs oficiais mapeados pela ANA (2022) efetivamente cobertos pelas cenas Sentinel-2.
+### 1.1 Visão Computacional, Refinamento Orbital e Governança Hídrica
+- **Convergência do Modelo (`YOLOv11l-seg`)**: treinado em Sentinel-2 RGB True Color (`Mask mAP50 = 0.887`, `F1 = 0.84`), alcançando **99,0% de recuperação (`619 / 625`)** sobre os pivôs oficiais mapeados pela ANA (2022) efetivamente cobertos pelas cenas Sentinel-2.
 - **Pós-filtro Zonal (`ESA WorldCover 10m`, v200 / 2021)**: eliminou **`272` feições circulares naturais secas** (dolinas, veredas e lagoas temporárias do cerrado), consolidando **`1.061` pivôs auditados (`125.717,4 ha`)**:
   - **`557` pivôs em irrigação ativa na seca (`ATIVO_IRRIGANDO`)**: `61.932,4 ha`, com demanda estimada pela curva `NDVI -> Kc` de **`171.273,6 m³/h` (`47,58 m³/s`)**.
   - **`504` pivôs em pousio (`INATIVO_POUSIO`)**: `63.785,0 ha` (demanda hídrica `0,0 m³/h`).
-  - **`440` novos pivôs pós-ANA 2022** (`IoU < 0.10`), dos quais **`65` com conversão sobre vegetação nativa pós-2021** (`WorldCover Cropland < 15%`).
-
-### 1.2 Governança Hídrica em Domínio Duplo e Saneamento Jurídico (`CNARH40 / ANA + INEMA-BA`)
-- Integração espacial unificada das captações **Subterrâneas** (poços tubulares no Aquífero Urucuia) e **Superficiais** (calhas estaduais e federais) dentro da bacia `764` (+ buffer de `3 km` para captações limítrofes).
-- **Saneamento Jurídico Estrito**: expurgo total de pedidos `Indeferidos` e `Inválidos` (mantendo apenas `Outorgado` e `Uso Insignificante`) e separação rigorosa de vigência:
+- **Governança Hídrica em Domínio Duplo (`CNARH40 / ANA + INEMA-BA`)**: integração espacial de captações **Subterrâneas** (Aquífero Urucuia) e **Superficiais** (+ buffer de `3 km`), com expurgo estrito de pedidos `Indeferidos`/`Inválidos`:
   - **`652` outorgas de irrigação vigentes**: **`355.348,1 m³/h`** totais — sendo **`174.020,2 m³/h`** em **`512` captações subterrâneas** e **`181.327,9 m³/h`** em **`140` captações superficiais**.
-  - **`159` outorgas de irrigação vencidas**: classificadas separadamente (`OUTORGA_VENCIDA_PROXIMA`), diferenciando inadimplência administrativa/renovação pendente de captação clandestina pura.
+  - **`159` outorgas de irrigação vencidas**: classificadas separadamente (`OUTORGA_VENCIDA_PROXIMA`), diferenciando renovação pendente de captação sem outorga.
 
-### 1.3 Cruzamento Fundiário SICAR / CEFIR-BA e Tese Central dos Resultados
-- **Integração Fundiária (`11` municípios, `29.303` imóveis regulares `AT`/`PE`)**: o cruzamento espacial com os perímetros `AREA_IMOVEL` do SICAR/CEFIR-BA (com tolerância de `+100 m` na calha do rio e regra anti-gleba-mãe sobreposta) promoveu um ganho metodológico decisivo: dos `79` pivôs ativos que estavam a `> 5 km` de qualquer outorga, **`33` pivôs ativos foram reclassificados para `REGULAR_ADUCAO_MESMO_CAR`** ao comprovar a existência de outorga vigente dentro do próprio perímetro fundiário — eliminando falsos positivos causados por canais longos de chapada.
-- **Superávit Macro Aparente vs. Conflito Localizado nas Cabeceiras**: embora o **balanço hídrico agregado da bacia seja positivo (`+184.074,5 m³/h`)** — impulsionado pelas grandes outorgas superficiais concentradas no baixo e médio curso (como `7641` e `7644`) —, a desagregação pós-SICAR em **Ottobacias Nível 4** (`7649` com **`-5.615,8 m³/h`** e `7647` com **`-4.800,0 m³/h`**) e **Nível 6** (hotspots críticos **`764629`** com `9` pivôs ativos / `2.518,3 m³/h` sem outorga, **`764769`**, **`764242`** e **`764436`**) confirma:
-  - **`46` pivôs ativos (`4.538,8 ha`, demanda de `12.884,0 m³/h`)** com **confirmação dupla** (`> 5 km` de qualquer outorga vigente **E** `0,0 m³/h` de vazão outorgada em toda a matrícula CAR — *forte indício de operação sem outorga vinculada à matrícula*, ex.: `BA-2909307-11E1****CE92`).
-  - **`20` pivôs ativos (`1.968,2 ha`)** vinculados a portarias vencidas (`OUTORGA_VENCIDA_PROXIMA`, `<= 3 km`).
-  - **`6` pivôs** sem cadastro CAR regular (`SEM_CAR`).
+![Panorama Geral da Bacia do Rio Corrente — Seca 2025](assets/01_bacia_corrente_overview.png)
 
-| Indicador Consolidado (Bacia do Rio Corrente — `764`) | Valor |
-| :--- | ---: |
-| Área da bacia (`531` Ottobacias BHO Nível 6, `EPSG:31983`) | `34.712,7 km²` |
-| Taxa de recuperação sobre Base Oficial ANA 2022 (`IoU >= 0.30`) | `99,0%` (`619 / 625`) |
-| Pivôs auditados pós-WorldCover 10m (`-272` feições naturais secas) | `1.061` (`125.717,4 ha`) |
-| Pivôs `ATIVO_IRRIGANDO` na seca / Demanda `NDVI-Kc` | `557` (`61.932,4 ha`) / `171.273,6 m³/h` (`47,58 m³/s`) |
-| Pivôs `INATIVO_POUSIO` na seca | `504` (`63.785,0 ha`) |
-| Expansão pós-ANA 2022 / Conversão nativa pós-2021 | `440` novos / `65` conversões |
-| Outorgas de irrigação **vigentes** (`512` Sub + `140` Sup) | `652` (`355.348,1 m³/h` = `174.020,2` Sub + `181.327,9` Sup) |
-| Outorgas de irrigação **vencidas** (histórico) | `159` |
-| Base fundiária SICAR / CEFIR-BA (`11` municípios) | `29.303` imóveis regulares (`AT`/`PE`) |
-| Pivôs ativos `> 5 km` absolvidos por canal no mesmo CAR | `33` (`REGULAR_ADUCAO_MESMO_CAR`) |
-| Balanço hídrico agregado (Outorgada Vigente − Demanda Ativa) | `+184.074,5 m³/h` (déficit em `7649` e `7647`) |
-| Conflito ativo depurado pós-SICAR (`FORTE_INDICIO_SEM_OUTORGA`) | `46` pivôs ativos (`4.538,8 ha`, `12.884,0 m³/h`) |
-| Conflito ativo `OUTORGA_VENCIDA_PROXIMA` (`<= 3 km`) | `20` pivôs ativos (`1.968,2 ha`) |
-| Pivôs sem cadastro CAR regular (`SEM_CAR`) | `6` pivôs |
+### 1.2 Expansão Irrigada (2022–2025) e Evidência ESG (Conversão Nativa Pós-2021)
+- **Expansão Pós-ANA 2022 (`IoU < 0.10`)**: **`440` novos pivôs** implantados após o levantamento oficial da ANA (2022), sendo **`375` sobre lavoura consolidada** e **`65` com conversão sobre vegetação nativa pós-2021** via **ESA WorldCover 10m** (`Cropland < 15%`).
+- **Foco Pericial ESG na Ottobacia `764417` (Correntina/BA)**: concentração de **`10` pivôs convertidos pós-2021** totalizando **`1.274,1 ha`** e **`+3.463,9 m³/h`** de demanda adicional sobre áreas originalmente cobertas por Cerrado nativo em 2021.
 
-### 1.4 Pranchas Cartográficas Executivas (300 DPI)
-
-![Visão Geral da Bacia](assets/01_bacia_corrente_overview.png)
-
-![Estudo de Caso Pericial SICAR](assets/02_case_audit_764629_sicar.png)
-
-![Expansão Pós-ANA e Conversão de Cerrado (ESG)](assets/03_expansion_and_land_conversion.png)
+![Expansão Irrigada e Conversão de Solo (2022–2025)](assets/03_expansion_and_land_conversion.png)
 
 ![Zoom Pericial de Desmatamento Pós-2021 — Ottobacia 764417](assets/04_zoom_desmatamento_764417.png)
 
+### 1.3 Auditoria Fundiária (SICAR/CEFIR-BA) e Conflito Localizado nas Cabeceiras
+- **Integração Fundiária (`11` municípios, `29.303` imóveis regulares `AT`/`PE`)**: o cruzamento espacial com os perímetros `AREA_IMOVEL` do SICAR/CEFIR-BA (tolerância `+100 m` na calha do rio e trava anti-gleba-mãe sobreposta) reclassificou **`33` pivôs ativos** a `> 5 km` para **`REGULAR_ADUCAO_MESMO_CAR`** ao comprovar outorga vigente na própria matrícula, eliminando falsos positivos de canais longos de chapada.
+- **Superávit Macro Aparente vs. Conflito nas Cabeceiras**: embora o balanço agregado da bacia seja positivo (`+184.074,5 m³/h`), a desagregação pós-SICAR em **Ottobacias Nível 4** (`7649` com **`-5.615,8 m³/h`** e `7647` com **`-4.800,0 m³/h`**) e **Nível 6** confirma:
+  - **`46` pivôs ativos (`4.538,8 ha`, `12.884,0 m³/h`)** com confirmação dupla (`> 5 km` de qualquer outorga vigente **E** `0,0 m³/h` na matrícula CAR — *forte indício sem outorga vinculada*, ex.: caso **`764629`** com **`9` pivôs ativos** sem outorga no CAR, `BA-2909307-11E1****5B12`).
+  - **`20` pivôs ativos (`1.968,2 ha`)** próximos a portarias vencidas (`OUTORGA_VENCIDA_PROXIMA`, `<= 3 km`) e **`6` pivôs** sem CAR regular (`SEM_CAR`).
+  - **Hotspot de Sobrecarga Hídrica (`764952`)**: demanda ativa de `6.156,0 m³/h` (`19` pivôs ativos + `4` em pousio) frente a `1.000,0 m³/h` outorgados em `2` captações — **sobrecarga de `6,16x`** e **déficit de `-5.156,0 m³/h`**.
+
+![Auditoria Fundiária SICAR — Ottobacia 764629](assets/02_case_audit_764629_sicar.png)
+
 ![Zoom Pericial de Conflito e Sobrecarga Hídrica — Ottobacia 764952](assets/05_zoom_conflito_764952.png)
+
+---
+
+## 2. Monitoramento Interanual — Seca 2025 vs. Seca 2026 (`v2.0`)
+
+| Indicador | Seca 2025 | Seca 2026 | Variação |
+| :--- | ---: | ---: | ---: |
+| Pivôs auditados (pós-WorldCover 10m) | `1.061 (125.717,4 ha)` | `1.363 (165.650,8 ha)` | `+302 (+28,5%)` |
+| Ativos irrigando (`ATIVO_IRRIGANDO`) | `557 (61.932,4 ha)` | `794 (93.375,1 ha)` | `+237 (+42,5%)` |
+| Em pousio (`INATIVO_POUSIO`) | `504 (63.785,0 ha)` | `569 (72.275,7 ha)` | `+65 (+12,9%)` |
+| Expansão pós-ANA 2022 (`novo_pos_ana`) | `440` | `722 (53,0%)` | `+282` |
+| Conversão nativa pós-2021 (ESG) | `65` | `158` | `+93` |
+| Recuperação ANA 2022 (`IoU >= 0,30`) | `99,0% (619/625)` | `98,9% (638/645)` | `+20 pivôs ANA cobertos` |
+| Demanda hídrica estimada (`NDVI-Kc`) | `171.273,6 m³/h (47,58 m³/s)` | `269.172,7 m³/h (74,77 m³/s)` | `+97.899,1 m³/h (+57,2%)` |
+| Outorgas vigentes (Sub + Sup) | `652 (355.348,1 m³/h)` | `652 (355.348,1 m³/h)` | `Estável (159 vencidas)` |
+| Balanço hídrico agregado | `+184.074,5 m³/h` | `+86.175,4 m³/h` | `-97.899,1 m³/h` |
+| Conflito ativo pós-SICAR (`>5 km` e sem CAR) | `46 (12.884,0 m³/h)` | `96 (28.357,3 m³/h)` | `+50 (+108,7%)` |
+| Conflito ativo (`OUTORGA_VENCIDA_PROXIMA`) | `20 (1.968,2 ha)` | `36 (3.658,7 ha / 11.451,6 m³/h)` | `+16` |
+
+### 2.1 Dinâmica Operacional 2025 → 2026 (`07_temporal_diff.py`)
+- **`REATIVADO_2026`**: **`272` pivôs (`+100.305,5 m³/h`)** — principal vetor de pressão hídrica na seca de 2026, superando a expansão física de novos equipamentos.
+- **`NOVO_2026`**: **`360` pivôs (`+74.549,6 m³/h`)**.
+- **Demais classes & Saldo Líquido**: **`309` `PERSISTENTE_ATIVO`** (`94.317,6 m³/h`, Δ `+4.695,7 m³/h`), **`209` `DESATIVADO_POUSIO`** (`-70.468,8 m³/h`) e **`213` `PERSISTENTE_POUSIO`**, resultando em **saldo líquido nos equipamentos de 2026 de `+109.082,0 m³/h`**.
+- **Epicentro de Déficit**: macro sub-bacia **`7642`** (`-43.000,1 m³/h` em `426` ativos), com destaque crítico para a Ottobacia **`764267`** (**`+30.913,6 m³/h`**, saltando de `9.190,2` para `40.103,8 m³/h` com `+80` pivôs ativos).
+- **Nota Metodológica**: parte dos novos pivôs detectados em áreas de borda (como na Ottobacia `764227`) reflete maior cobertura orbital Sentinel-2 em 2026 (`645` pivôs ANA cobertos contra `625` em 2025).
 
 ![Dinâmica Interanual — Seca 2025 vs. Seca 2026](assets/06_dinamica_seca_2025_2026.png)
 
 ---
 
-## 2. Arquitetura do Pipeline
+## 3. Arquitetura do Pipeline
 
 | Etapa | Módulo / Comando | Descrição |
 | :--- | :--- | :--- |
@@ -71,7 +77,7 @@ Pipeline modular em Python para detecção e segmentação geométrica de pivôs
 
 ---
 
-## 3. Alinhamento Temporal Treino vs. Inferência
+## 4. Alinhamento Temporal Treino vs. Inferência
 
 Para evitar falsos negativos causados por pivôs construídos após o levantamento oficial da ANA:
 - **Treinamento (`train_date_range: "2022-06-01/2022-09-30"`)**: utiliza cenas Sentinel-2 da estação seca de **2022**, em correspondência temporal **1:1** com a camada oficial `Pivôs Centrais - 2022` da ANA.
@@ -79,7 +85,7 @@ Para evitar falsos negativos causados por pivôs construídos após o levantamen
 
 ---
 
-## 4. Ambiente e Reprodutibilidade (CUDA 13.2 + Pixi)
+## 5. Ambiente e Reprodutibilidade (CUDA 13.2 + Pixi)
 
 Gerenciado via [`pixi.toml`](pixi.toml) (`conda-forge` para stack geoespacial C++ + PyPI `cu132` para PyTorch + cuDNN 9):
 
@@ -103,7 +109,7 @@ pixi run python src/pipeline_pivos.py --step maps
 
 ---
 
-## 5. Limitações Metodológicas Explícitas & Rigor Técnico
+## 6. Limitações Metodológicas Explícitas & Rigor Técnico
 
 - **Abrangência das Outorgas vs. Demanda Exclusiva de Pivôs Centrais**: A vazão outorgada total vigente (`355.348,1 m³/h`) engloba também sistemas de irrigação não-circulares (como gotejamento e microaspersão em fruticultura, especialmente no **Perímetro Irrigado Formoso** na macro sub-bacia `7641`), o que explica parte do excedente outorgado agregado frente à demanda calculada exclusivamente para pivôs centrais.
 - **Integração Fundiária SICAR / CEFIR-BA e Hipótese Residual de Condomínio Agrícola**: O módulo 05 cruza cada pivô com os `29.303` imóveis regulares (`AT`/`PE`) dos 11 municípios da bacia (`+100 m` de margem de rio e trava anti-gleba-mãe sobreposta), reclassificando para **`REGULAR_ADUCAO_MESMO_CAR`** os pivôs com outorga vigente na própria matrícula. Ainda assim, nos `46` pivôs classificados com **forte indício de operação sem outorga vinculada à matrícula** (`FORTE_INDICIO_SEM_OUTORGA`), permanece a hipótese residual de transferência hídrica ou arrendamento entre matrículas contíguas pertencentes a um mesmo grupo econômico ou condomínio agrícola — exigindo confirmação documental antes de eventual autuação em campo. Por boas práticas jurídicas e de LGPD, exemplos de códigos CAR em relatórios públicos são apresentados com mascaramento parcial do hash (ex.: `BA-2909307-11E1****CE92`). Consulte também [`docs/hydro_audit_rules.md`](docs/hydro_audit_rules.md).
