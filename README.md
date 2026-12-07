@@ -49,6 +49,12 @@ Pipeline modular em Python para detecção e segmentação geométrica de pivôs
 
 ![Estudo de Caso Pericial SICAR](assets/02_case_audit_764629_sicar.png)
 
+![Expansão Pós-ANA e Conversão de Cerrado (ESG)](assets/03_expansion_and_land_conversion.png)
+
+![Zoom Pericial de Desmatamento Pós-2021 — Ottobacia 764417](assets/04_zoom_desmatamento_764417.png)
+
+![Zoom Pericial de Conflito e Sobrecarga Hídrica — Ottobacia 764952](assets/05_zoom_conflito_764952.png)
+
 ---
 
 ## 2. Arquitetura do Pipeline

@@ -27,6 +27,7 @@ import importlib
 import logging
 import math
 from pathlib import Path
+import subprocess
 import threading
 from typing import Any
 
@@ -2556,8 +2557,20 @@ def main() -> None:
     if args.step in ("audit", "analyze", "all"):
         audit_water_permits(cfg)
     if args.step in ("maps", "all"):
-        mod_maps = importlib.import_module("src.06_generate_maps")
-        mod_maps.generate_executive_maps(cfg)
+        qgis_prefix = "/home/maryna/anaconda3/envs/qgis_ltr"
+        qgis_python = Path(qgis_prefix) / "bin" / "python"
+        clean_env = os.environ.copy()
+        for drop_k in ("PYTHONHOME", "CONDA_PREFIX", "GDAL_DRIVER_PATH"):
+            clean_env.pop(drop_k, None)
+        clean_env["PYTHONPATH"] = f"{qgis_prefix}/share/qgis/python:{qgis_prefix}/share/qgis/python/plugins"
+        clean_env["LD_LIBRARY_PATH"] = f"{qgis_prefix}/lib"
+        clean_env["PROJ_LIB"] = f"{qgis_prefix}/share/proj"
+        clean_env["PROJ_DATA"] = f"{qgis_prefix}/share/proj"
+        clean_env["GDAL_DATA"] = f"{qgis_prefix}/share/gdal"
+        clean_env["QT_QPA_PLATFORM"] = "offscreen"
+        cmd = [str(qgis_python), "src/06_generate_maps.py", "--config", str(args.config)]
+        LOGGER.info("Executando PyQGIS headless (%s)...", " ".join(cmd))
+        subprocess.run(cmd, env=clean_env, check=True)
 
 
 if __name__ == "__main__":

@@ -4,6 +4,7 @@
 
 ## 1. Ingestão Local Prioritária (`EPSG:31983`)
 - **Ottobacias BHO Nível 6**: `geoft_bho_ach_otto_nivel_06.gpkg` (`wts_cd_pfafstetterbasin -> cobacia`, `wts_gm_area -> area_km2`). Âncora `Point(-44.636, -13.343)` (WGS84) extrai prefixo de **3 dígitos (`764`)** -> `531` sub-bacias (`34.712,7 km²`) + `cobacia_n4 = cobacia[:4]`.
+- **Hidrografia Perene IBGE (BC250)**: `data/raw/external/hidrografia_bho_764.gpkg` (`EPSG:31983`, `2.322` trechos de drenagem recortados na BHO `764`), utilizada na cartografia executiva com hierarquia por atributo `nome` (`"nome" ILIKE 'Rio %'` para rios principais vs. drenagem secundária/córregos).
 - **Pivôs ANA 2022**: `ANA_PivosCentrais_2022_BR_env.shp` recortado em `ottobacias + 2 km`, preservando `Hectares`, `MUNIC_NOME`, `din_classF`, deduplicado via `STRtree` (`overlap > 0.25`, sem `unary_union`).
 - **Outorgas (Domínio Duplo, `ottobacias + 3 km`)**:
   - Subterrânea (`outorgas_estaduais_subterraneas.shp`): `flow_m3_h = int_qt_vaz`, `vigente = (out_dt_out >= 2025-08-01) | isna`.
