@@ -993,18 +993,20 @@ def _standardize_local_outorgas_file(
     ]
 
     if is_superficial_ana_gpkg:
-        flow_m3_h = pd.to_numeric(_col("int_qt_vazaomedia", "int_qt_vaz"), errors="coerce").fillna(0.0).astype(float)
+        flow_m3_h = pd.to_numeric(_col("int_qt_vazaomedia", "int_qt_v_1", "int_qt_vaz"), errors="coerce").fillna(0.0).astype(float)
         vol_m3_ano = pd.to_numeric(_col("int_qt_volumeanual", "int_qt_vol"), errors="coerce").fillna(0.0).astype(float)
         user_res = _col("emp_nm_responsavel", "emp_nm_res")
         user_emp = _col("emp_nm_empreendimento", "emp_nm_emp")
         valid_col = _col("out_dt_outorgafinal", "out_dt_out")
         valid_raw = valid_col.fillna("NA").astype(str).str.strip()
-        # Coluna oficial ANA: outorga_valida == 1 -> vigente; 0 -> vencida
-        out_valida_col = _find_exact_or_ci_col(gdf.columns, "outorga_valida")
+        # Coluna oficial ANA: outorga_valida (GPKG) ou outorga_va (SHP DBF 10 chars) == 1 -> vigente; 0 -> vencida
+        out_valida_col = _find_exact_or_ci_col(gdf.columns, "outorga_valida") or _find_exact_or_ci_col(
+            gdf.columns, "outorga_va"
+        )
         if out_valida_col is not None:
             vigente_series = pd.to_numeric(gdf[out_valida_col], errors="coerce").fillna(0).astype(int) == 1
         else:
-            valid_dt = pd.to_datetime(valid_col, dayfirst=True, errors="coerce")
+            valid_dt = pd.to_datetime(valid_col.astype(str).str.slice(0, 10), format="mixed", dayfirst=True, errors="coerce")
             vigente_series = (valid_dt >= VIGENCIA_CUTOFF_DATE) | valid_dt.isna()
         default_agency = "ANA"
     else:
@@ -1069,8 +1071,9 @@ def load_local_outorgas_inema_cnarh(
     target_crs: str,
     filter_cfg: dict[str, Any],
     buffer_m: float = 3000.0,
+    sup_fed_shp_path: Path | None = None,
 ) -> tuple[gpd.GeoDataFrame, gpd.GeoDataFrame, gpd.GeoDataFrame]:
-    """Load unified local underground (INEMA SHP) + superficial (ANA GPKG) permits clipped to ottobacias (+3 km).
+    """Load unified local underground (INEMA SHP) + superficial (ANA GPKG + Federal SHP) permits clipped to ottobacias (+3 km).
 
     Returns ``(outorgas_all_deferidas, outorgas_irrigacao_vigentes, outorgas_irrigacao_vencidas)``.
     """
@@ -1094,7 +1097,17 @@ def load_local_outorgas_inema_cnarh(
         )
         if not sup_gdf.empty:
             frames.append(sup_gdf)
-    elif external_dir.is_dir():
+
+    if sup_fed_shp_path is not None and sup_fed_shp_path.is_file():
+        sup_fed_gdf = _standardize_local_outorgas_file(
+            sup_fed_shp_path,
+            tipo_captacao="SUPERFICIAL",
+            target_crs=target_crs,
+            is_superficial_ana_gpkg=True,
+        )
+        if not sup_fed_gdf.empty:
+            frames.append(sup_fed_gdf)
+    elif not sup_gpkg_path.is_file() and external_dir.is_dir():
         for sup_shp in sorted(external_dir.rglob("*superficia*.shp")):
             if sub_shp_path.exists() and sup_shp.resolve() == sub_shp_path.resolve():
                 continue
@@ -1102,7 +1115,7 @@ def load_local_outorgas_inema_cnarh(
                 sup_shp,
                 tipo_captacao="SUPERFICIAL",
                 target_crs=target_crs,
-                is_superficial_ana_gpkg=False,
+                is_superficial_ana_gpkg=True,
             )
             if not sup_gdf.empty:
                 frames.append(sup_gdf)
@@ -1624,6 +1637,12 @@ def run_outorgas_only(
             "data/raw/external/outorgas_superficiais_ana.gpkg",
         )
     )
+    sup_fed_shp = Path(
+        paths.get(
+            "external_outorgas_sup_fed_shp",
+            "data/raw/external/outorgas_federais_superficiais/outorgas_federais_superficiais.shp",
+        )
+    )
     ext_dir = Path(paths.get("external_dir", "data/raw/external"))
     otto_existing: gpd.GeoDataFrame | None = None
     if output_gpkg.is_file():
@@ -1632,7 +1651,7 @@ def run_outorgas_only(
         except Exception:
             otto_existing = None
 
-    if (sub_shp.is_file() or sup_gpkg.is_file()) and otto_existing is not None and not otto_existing.empty:
+    if (sub_shp.is_file() or sup_gpkg.is_file() or sup_fed_shp.is_file()) and otto_existing is not None and not otto_existing.empty:
         out_all, out_irrig_vig, out_irrig_venc = load_local_outorgas_inema_cnarh(
             sub_shp_path=sub_shp,
             sup_gpkg_path=sup_gpkg,
@@ -1641,11 +1660,12 @@ def run_outorgas_only(
             target_crs=crs_metric,
             filter_cfg=ing_cfg["outorga_filters"],
             buffer_m=3000.0,
+            sup_fed_shp_path=sup_fed_shp,
         )
         write_gpkg_layer(out_all, output_gpkg, layer="outorgas")
         write_gpkg_layer(out_irrig_vig, output_gpkg, layer="outorgas_irrigacao")
         write_gpkg_layer(out_irrig_venc, output_gpkg, layer="outorgas_irrigacao_vencidas")
-        src_list = [p.name for p in (sub_shp, sup_gpkg) if p.is_file()]
+        src_list = [p.name for p in (sub_shp, sup_gpkg, sup_fed_shp) if p.is_file()]
         _print_outorgas_summary(out_irrig_vig, output_gpkg, src_list)
         return output_gpkg
 
@@ -1984,9 +2004,15 @@ def run_ingestion(
             "data/raw/external/outorgas_superficiais_ana.gpkg",
         )
     )
+    local_out_sup_fed_shp = Path(
+        paths.get(
+            "external_outorgas_sup_fed_shp",
+            "data/raw/external/outorgas_federais_superficiais/outorgas_federais_superficiais.shp",
+        )
+    )
     ext_dir = Path(paths.get("external_dir", "data/raw/external"))
     active_sources: list[str] = []
-    if (local_out_sub_shp.is_file() or local_out_sup_gpkg.is_file()) and not otto_clean.empty:
+    if (local_out_sub_shp.is_file() or local_out_sup_gpkg.is_file() or local_out_sup_fed_shp.is_file()) and not otto_clean.empty:
         outorgas_clean, outorgas_irrig, outorgas_irrig_vencidas = load_local_outorgas_inema_cnarh(
             sub_shp_path=local_out_sub_shp,
             sup_gpkg_path=local_out_sup_gpkg,
@@ -1995,11 +2021,14 @@ def run_ingestion(
             target_crs=crs_metric,
             filter_cfg=filter_cfg,
             buffer_m=3000.0,
+            sup_fed_shp_path=local_out_sup_fed_shp,
         )
         if local_out_sub_shp.is_file():
             active_sources.append(f"local_sub:{local_out_sub_shp.name}")
         if local_out_sup_gpkg.is_file():
             active_sources.append(f"local_sup:{local_out_sup_gpkg.name}")
+        if local_out_sup_fed_shp.is_file():
+            active_sources.append(f"local_sup_fed:{local_out_sup_fed_shp.name}")
     else:
         permit_frames, active_sources = _collect_outorgas_frames(
             client=client, cfg=cfg, aoi_bbox=aoi_bbox, skip_remote=skip_remote

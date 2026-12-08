@@ -615,7 +615,11 @@ def compute_ndvi_from_raw_s2_bands(
     return ndvi_means, ndvi_p75s, status_op
 
 
-def infer_basin(cfg: dict[str, Any], weights_path: Path | None = None) -> Path:
+def infer_basin(
+    cfg: dict[str, Any],
+    weights_path: Path | None = None,
+    download_only: bool = False,
+) -> Path:
     """Etapa 04: Inferência RGB blindada na Bacia de Correntina + Spatial NMS + filtros físicos + NDVI."""
     inf_cfg = cfg["inference"]
     rad_cfg = cfg["radiometry"]
@@ -662,6 +666,10 @@ def infer_basin(cfg: dict[str, Any], weights_path: Path | None = None) -> Path:
             raw_dir_override=s2_infer_dir,
             true_color_rgb_vrt=rgb_qgis_vrt,
         )
+
+    if download_only:
+        LOGGER.info("Modo --download-only concluído: mosaicos VRT prontos (%s | %s).", vrt_path, rgb_qgis_vrt)
+        return rgb_qgis_vrt
 
     if weights_path is None:
         run_name = str(cfg["training"].get("name", "yolo11l_correntina_rgb"))
@@ -1261,7 +1269,7 @@ def _apply_worldcover_zonal_filter(
     LOGGER.info(
         "Pós-filtro ESA WorldCover 10m (2021): %d -> %d pivôs válidos "
         "(veto água/vereda/urbano >25%%: -%d | veto dolina/cerrado seco: -%d | "
-        "conversão nativa pós-2021 marcada: %d)",
+        "conversão nativa pós-2021 preliminar WC: %d)",
         len(pivots),
         len(filtered),
         vetoed_abs,
@@ -1269,6 +1277,365 @@ def _apply_worldcover_zonal_filter(
         flagged_conv,
     )
     return filtered
+
+
+PRODES_CERRADO_WFS_URL = "https://" + "terrabrasilis.dpi.inpe.br/geoserver/prodes-cerrado-nb/ows"
+MB_NATIVE_CLASSES = (3, 4, 11, 12)
+MB_PASTURE_CLASS = 15
+MB_CROP_CLASSES = (18, 19, 20, 21, 39, 40, 41, 46, 47, 48, 62)
+
+
+def _discover_prodes_wfs_typenames(wfs_url: str, timeout_s: int = 30) -> list[str]:
+    """Descobre dinamicamente o layer yearly_deforestation no WFS PRODES Cerrado (INPE)."""
+    import xml.etree.ElementTree as ET
+
+    fallback = ["prodes-cerrado-nb:yearly_deforestation"]
+    try:
+        resp = requests.get(
+            wfs_url,
+            params={"service": "WFS", "version": "1.0.0", "request": "GetCapabilities"},
+            timeout=timeout_s,
+        )
+        resp.raise_for_status()
+        root = ET.fromstring(resp.content)
+        names: list[str] = []
+        for elem in root.iter():
+            if elem.tag.endswith("Name") and elem.text:
+                txt = elem.text.strip()
+                if "yearly_deforestation" in txt.lower():
+                    names.append(txt)
+        if names:
+            # Prioriza o nome exato yearly_deforestation
+            names.sort(key=lambda n: (n.lower() != "prodes-cerrado-nb:yearly_deforestation", len(n), n))
+            return names
+    except Exception as exc:
+        LOGGER.debug("GetCapabilities PRODES Cerrado falhou (%s); usando typename padrão.", exc)
+    return fallback
+
+
+def _filter_prodes_post2021(gdf: gpd.GeoDataFrame) -> gpd.GeoDataFrame:
+    """Filtra feições PRODES Cerrado para supressão estritamente pós-2021 (year >= 2022)."""
+    import re
+
+    if gdf.empty:
+        return gdf
+    cols_lower = {c.lower(): c for c in gdf.columns}
+    if "year" in cols_lower:
+        yr = pd.to_numeric(gdf[cols_lower["year"]], errors="coerce")
+        return gdf.loc[yr >= 2022].copy()
+    if "ano" in cols_lower:
+        yr = pd.to_numeric(gdf[cols_lower["ano"]], errors="coerce")
+        return gdf.loc[yr >= 2022].copy()
+    for cname in ("class_name", "classname", "classe"):
+        if cname in cols_lower:
+            yr = (
+                gdf[cols_lower[cname]]
+                .astype(str)
+                .apply(lambda s: int(m.group(1)) if (m := re.search(r"(20\d{2})", s)) else -1)
+            )
+            return gdf.loc[yr >= 2022].copy()
+    return gdf
+
+
+def _fetch_prodes_cerrado_pos2021(
+    bbox_wgs84: tuple[float, float, float, float],
+    cache_path: Path,
+    crs_metric: str = "EPSG:31983",
+) -> gpd.GeoDataFrame:
+    """Carrega cache local ou consulta WFS PRODES Cerrado (INPE) pós-2021 recortado ao bbox da Bacia 764."""
+    if cache_path.is_file() and cache_path.stat().st_size > 0:
+        try:
+            cached = gpd.read_file(cache_path, engine="pyogrio")
+            if cached.crs is None:
+                cached = cached.set_crs(crs_metric)
+            elif str(cached.crs) != crs_metric:
+                cached = cached.to_crs(crs_metric)
+            LOGGER.info(
+                "PRODES Cerrado pós-2021 cache hit: %s (%d polígonos)",
+                cache_path.name,
+                len(cached),
+            )
+            return cached
+        except Exception as exc:
+            LOGGER.warning("Cache PRODES corrompido (%s); refazendo consulta WFS...", exc)
+
+    minx, miny, maxx, maxy = bbox_wgs84
+    typenames = _discover_prodes_wfs_typenames(PRODES_CERRADO_WFS_URL)
+    LOGGER.info(
+        "Consultando WFS PRODES Cerrado (INPE) para bbox (%.4f, %.4f, %.4f, %.4f)...",
+        minx,
+        miny,
+        maxx,
+        maxy,
+    )
+
+    features: list[dict[str, Any]] | None = None
+    last_err: Exception | None = None
+    for tname in typenames:
+        # 1a tentativa: filtro CQL server-side (rápido, já traz apenas year >= 2022)
+        cql_variants = [
+            {
+                "service": "WFS",
+                "version": "1.0.0",
+                "request": "GetFeature",
+                "typeName": tname,
+                "outputFormat": "application/json",
+                "srsName": "EPSG:4326",
+                "CQL_FILTER": f"BBOX(geom,{minx},{miny},{maxx},{maxy},'EPSG:4326') AND year >= 2022",
+                "maxFeatures": "50000",
+            },
+            # 2a tentativa: bbox padrão WFS 1.0.0 sem CQL (imune ao nome da coluna geométrica)
+            {
+                "service": "WFS",
+                "version": "1.0.0",
+                "request": "GetFeature",
+                "typeName": tname,
+                "outputFormat": "application/json",
+                "srsName": "EPSG:4326",
+                "bbox": f"{minx},{miny},{maxx},{maxy}",
+                "maxFeatures": "50000",
+            },
+        ]
+        for params in cql_variants:
+            try:
+                resp = requests.get(PRODES_CERRADO_WFS_URL, params=params, timeout=120)
+                resp.raise_for_status()
+                ctype = (resp.headers.get("Content-Type") or "").lower()
+                if "json" not in ctype and not resp.text.lstrip().startswith("{"):
+                    raise ValueError(f"Resposta não-JSON do WFS ({ctype}): {resp.text[:200]}")
+                payload = resp.json()
+                if isinstance(payload, dict) and "features" in payload:
+                    features = payload["features"]
+                    LOGGER.info(
+                        "WFS PRODES Cerrado (%s): %d feições recebidas.",
+                        tname,
+                        len(features),
+                    )
+                    break
+            except Exception as exc:
+                last_err = exc
+                LOGGER.debug("Tentativa WFS PRODES (%s) falhou: %s", tname, exc)
+        if features is not None:
+            break
+
+    if features is None:
+        LOGGER.warning(
+            "Falha ao consultar WFS PRODES Cerrado (%s). Prosseguindo apenas com MapBiomas 10m.",
+            last_err,
+        )
+        return gpd.GeoDataFrame(columns=["geometry"], geometry="geometry", crs=crs_metric)
+
+    if features:
+        gdf = gpd.GeoDataFrame.from_features(features, crs="EPSG:4326")
+        gdf = _filter_prodes_post2021(gdf)
+        if not gdf.empty:
+            gdf = gdf.to_crs(crs_metric)
+            gdf["geometry"] = gdf.geometry.apply(lambda g: make_valid(g) if g is not None and not g.is_valid else g)
+            gdf = gdf.loc[gdf.geometry.notna() & (~gdf.geometry.is_empty)].reset_index(drop=True)
+        else:
+            gdf = gpd.GeoDataFrame(columns=["geometry"], geometry="geometry", crs=crs_metric)
+    else:
+        gdf = gpd.GeoDataFrame(columns=["geometry"], geometry="geometry", crs=crs_metric)
+
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    gdf.to_file(cache_path, layer="prodes_cerrado_pos2021", driver="GPKG", engine="pyogrio")
+    LOGGER.info(
+        "PRODES Cerrado pós-2021 salvo em cache: %s (%d polígonos >= 2022)",
+        cache_path,
+        len(gdf),
+    )
+    return gdf
+
+
+def _apply_mapbiomas_and_prodes_esg(
+    pivots: gpd.GeoDataFrame,
+    mb_tif_path: Path,
+    prodes_cache_path: Path = Path("data/raw/external/prodes_cerrado_pos2021_bho764.gpkg"),
+    crs_metric: str = "EPSG:31983",
+) -> gpd.GeoDataFrame:
+    """Substitui a validação ESG de conversão nativa pelo padrão MapBiomas 10m (Col. 4, 2021) + PRODES Cerrado (INPE).
+
+    NÃO remove nenhum pivô (preserva integralmente o ``keep_mask`` de 1.061 pivôs).
+    Calcula por pivô:
+      - ``mb_nativa_pct``: classes nativas do Cerrado ``{3, 4, 11, 12}``.
+      - ``mb_pastagem_pct``: classe ``15`` (Pastagem — NÃO é desmatamento nativo).
+      - ``mb_lavoura_pct``: classes agrícolas/mosaico ``{18, 19, 20, 21, 39, 40, 41, 46, 47, 48, 62}``.
+      - ``prodes_confirmado``: interseção espacial ``>= 10%`` da área do pivô com PRODES Cerrado pós-2021.
+    Regra blindada:
+      ``conversao_nativa_pos2021 = (novo_pos_ana == 1) & ((mb_nativa_pct >= 50.0) | prodes_confirmado)``.
+    """
+    out = pivots.copy()
+    n_piv = len(out)
+    if n_piv == 0:
+        out["mb_nativa_pct"] = np.nan
+        out["mb_pastagem_pct"] = np.nan
+        out["mb_lavoura_pct"] = np.nan
+        out["prodes_overlap_pct"] = 0.0
+        out["prodes_confirmado"] = False
+        return out
+
+    if not mb_tif_path.is_file():
+        raise FileNotFoundError(f"Raster MapBiomas 10m (2021) não encontrado: {mb_tif_path}")
+
+    wc_conv_before = (
+        out["conversao_nativa_pos2021"].fillna(False).astype(bool).to_numpy()
+        if "conversao_nativa_pos2021" in out.columns
+        else np.zeros(n_piv, dtype=bool)
+    )
+
+    mb_nativa_pcts = np.full(n_piv, np.nan, dtype=np.float64)
+    mb_pastagem_pcts = np.full(n_piv, np.nan, dtype=np.float64)
+    mb_lavoura_pcts = np.full(n_piv, np.nan, dtype=np.float64)
+
+    with rasterio.open(mb_tif_path) as src:
+        pivots_mb = out.to_crs(src.crs) if str(out.crs) != str(src.crs) else out
+        full_win = Window(0, 0, src.width, src.height)
+        for idx, geom in enumerate(
+            tqdm(
+                pivots_mb.geometry,
+                total=n_piv,
+                desc="Validação zonal MapBiomas 10m (2021)",
+                unit="pivô",
+                dynamic_ncols=True,
+                mininterval=0.5,
+            )
+        ):
+            if geom is None or geom.is_empty:
+                continue
+            try:
+                win = rasterio.windows.from_bounds(*geom.bounds, transform=src.transform)
+                win = win.round_offsets().round_lengths().intersection(full_win)
+            except Exception:
+                continue
+            if win.width < 1 or win.height < 1:
+                continue
+
+            arr = src.read(1, window=win)
+            w_tf = window_transform(win, src.transform)
+            inside = geometry_mask(
+                [geom],
+                out_shape=arr.shape,
+                transform=w_tf,
+                invert=True,
+                all_touched=False,
+            )
+            valid = inside & (arr > 0)
+            n_px = int(np.sum(valid))
+            if n_px == 0:
+                continue
+
+            vals = arr[valid]
+            pct_nat = 100.0 * float(np.isin(vals, MB_NATIVE_CLASSES).sum()) / n_px
+            pct_past = 100.0 * float(np.sum(vals == MB_PASTURE_CLASS)) / n_px
+            pct_crop = 100.0 * float(np.isin(vals, MB_CROP_CLASSES).sum()) / n_px
+
+            mb_nativa_pcts[idx] = round(pct_nat, 2)
+            mb_pastagem_pcts[idx] = round(pct_past, 2)
+            mb_lavoura_pcts[idx] = round(pct_crop, 2)
+
+    # PRODES Cerrado (INPE) pós-2021 via WFS + cache local
+    pivots_wgs84 = out.to_crs("EPSG:4326")
+    minx, miny, maxx, maxy = (float(v) for v in pivots_wgs84.total_bounds)
+    bbox_wgs84 = (minx - 0.05, miny - 0.05, maxx + 0.05, maxy + 0.05)
+    prodes_gdf = _fetch_prodes_cerrado_pos2021(bbox_wgs84, prodes_cache_path, crs_metric=crs_metric)
+
+    prodes_overlap_pcts = np.zeros(n_piv, dtype=np.float64)
+    prodes_flags = np.zeros(n_piv, dtype=bool)
+
+    if not prodes_gdf.empty:
+        pivots_metric = out.to_crs(crs_metric) if str(out.crs) != crs_metric else out
+        prodes_sindex = prodes_gdf.sindex
+        prodes_geoms = prodes_gdf.geometry.to_numpy()
+        for idx, geom in enumerate(
+            tqdm(
+                pivots_metric.geometry,
+                total=n_piv,
+                desc="Cruzamento espacial PRODES Cerrado pós-2021",
+                unit="pivô",
+                dynamic_ncols=True,
+                mininterval=0.5,
+            )
+        ):
+            if geom is None or geom.is_empty or geom.area <= 0.0:
+                continue
+            cand_idx = list(prodes_sindex.intersection(geom.bounds))
+            if not cand_idx:
+                continue
+            inter_area = 0.0
+            hits = []
+            for ci in cand_idx:
+                pg = prodes_geoms[ci]
+                if pg is not None and not pg.is_empty and geom.intersects(pg):
+                    hits.append(pg)
+            if hits:
+                union_hits = hits[0] if len(hits) == 1 else gpd.GeoSeries(hits).union_all()
+                inter_area = float(geom.intersection(union_hits).area)
+            ov_pct = 100.0 * inter_area / float(geom.area)
+            prodes_overlap_pcts[idx] = round(ov_pct, 2)
+            if ov_pct >= 10.0:
+                prodes_flags[idx] = True
+
+    out["mb_nativa_pct"] = mb_nativa_pcts
+    out["mb_pastagem_pct"] = mb_pastagem_pcts
+    out["mb_lavoura_pct"] = mb_lavoura_pcts
+    out["prodes_overlap_pct"] = prodes_overlap_pcts
+    out["prodes_confirmado"] = prodes_flags
+
+    # Nova regra blindada para conversao_nativa_pos2021
+    is_new_pos_ana = out["novo_pos_ana"].fillna(False).astype(int).to_numpy() == 1
+    mb_nat_ok = np.nan_to_num(mb_nativa_pcts, nan=0.0) >= 50.0
+    new_conv_mask = is_new_pos_ana & (mb_nat_ok | prodes_flags)
+    out["conversao_nativa_pos2021"] = new_conv_mask
+
+    # Relatório comparativo detalhado: WorldCover vs MapBiomas 10m + PRODES Cerrado
+    n_wc_before = int(wc_conv_before.sum())
+    n_new_after = int(new_conv_mask.sum())
+    n_kept = int((wc_conv_before & new_conv_mask).sum())
+    n_added = int((~wc_conv_before & new_conv_mask).sum())
+    absolved_mask = wc_conv_before & (~new_conv_mask)
+    n_absolved = int(absolved_mask.sum())
+
+    past_arr = np.nan_to_num(mb_pastagem_pcts, nan=0.0)
+    crop_arr = np.nan_to_num(mb_lavoura_pcts, nan=0.0)
+    nat_arr = np.nan_to_num(mb_nativa_pcts, nan=0.0)
+    n_abs_pasture_dom = int((absolved_mask & (past_arr >= 50.0)).sum())
+    n_abs_pasture_maj = int((absolved_mask & (past_arr > nat_arr) & (past_arr >= crop_arr) & (past_arr > 0.0)).sum())
+    n_abs_crop_maj = int((absolved_mask & (crop_arr > nat_arr) & (crop_arr > past_arr)).sum())
+    n_prodes_total = int(prodes_flags.sum())
+    n_prodes_in_conv = int((new_conv_mask & prodes_flags).sum())
+    n_mb_only = int((new_conv_mask & mb_nat_ok & (~prodes_flags)).sum())
+    n_prodes_only = int((new_conv_mask & (~mb_nat_ok) & prodes_flags).sum())
+
+    cmp_table = Table(
+        title="Auditoria ESG — Comparação ESA WorldCover vs. MapBiomas 10m (Col. 4) + PRODES Cerrado (INPE)",
+        show_lines=True,
+    )
+    cmp_table.add_column("Métrica ESG (Bacia BHO 764)", style="cyan", no_wrap=False)
+    cmp_table.add_column("Pivôs", justify="right", style="bold green")
+    cmp_table.add_row("Total de pivôs auditados (keep_mask preservado 1:1)", f"{n_piv:,}")
+    cmp_table.add_row("Marcados ANTES (ESA WorldCover Cropland < 15%)", f"{n_wc_before:,}")
+    cmp_table.add_row("Confirmados DEPOIS (MapBiomas 10m >=50% Nativa OU PRODES >=10%)", f"{n_new_after:,}")
+    cmp_table.add_row("  • Mantidos do conjunto WorldCover anterior", f"{n_kept:,}")
+    cmp_table.add_row("  • Novos capturados por MapBiomas 10m + PRODES", f"{n_added:,}")
+    cmp_table.add_row("  • Apenas MapBiomas >=50% Nativa / Apenas PRODES / Ambos", f"{n_mb_only:,} / {n_prodes_only:,} / {n_prodes_in_conv - n_prodes_only:,}")
+    cmp_table.add_row("  • PRODES Cerrado pós-2021 confirmado (>=10% área, total / em conv.)", f"{n_prodes_total:,} / {n_prodes_in_conv:,}")
+    cmp_table.add_row("Absolvidos do falso positivo WorldCover (total)", f"{n_absolved:,}")
+    cmp_table.add_row("  • Absolvidos por serem Pastagem (Classe 15 >= 50%)", f"{n_abs_pasture_dom:,}")
+    cmp_table.add_row("  • Absolvidos c/ Pastagem (Classe 15) como classe majoritária", f"{n_abs_pasture_maj:,}")
+    cmp_table.add_row("  • Absolvidos c/ Lavoura/Mosaico como classe majoritária", f"{n_abs_crop_maj:,}")
+    CONSOLE.print(cmp_table)
+
+    LOGGER.info(
+        "Validação ESG MapBiomas 10m + PRODES concluída: %d (WC) -> %d (MapBiomas+PRODES) | "
+        "absolvidos: %d (Pastagem >=50%%: %d | Pastagem majoritária: %d) | PRODES confirmado: %d",
+        n_wc_before,
+        n_new_after,
+        n_absolved,
+        n_abs_pasture_dom,
+        n_abs_pasture_maj,
+        n_prodes_in_conv,
+    )
+    return out
 
 
 def enrich_with_sicar(
@@ -1935,6 +2302,23 @@ def audit_water_permits(cfg: dict[str, Any]) -> Path:
         pivots["wc_water_wet_urb_pct"] = np.nan
         pivots["conversao_nativa_pos2021"] = False
 
+    # 2b-bis. Validação ESG Nacional: MapBiomas 10m (Col. 4, 2021) + PRODES Cerrado (INPE)
+    mb_tif_path = Path(paths.get("mapbiomas_2021_tif", "data/raw/external/mapbiomas_10m_2021_bho764.tif"))
+    prodes_cache_path = Path(paths.get("prodes_cerrado_cache", "data/raw/external/prodes_cerrado_pos2021_bho764.gpkg"))
+    if not pivots.empty:
+        pivots = _apply_mapbiomas_and_prodes_esg(
+            pivots,
+            mb_tif_path,
+            prodes_cache_path=prodes_cache_path,
+            crs_metric=crs_metric,
+        )
+    else:
+        pivots["mb_nativa_pct"] = np.nan
+        pivots["mb_pastagem_pct"] = np.nan
+        pivots["mb_lavoura_pct"] = np.nan
+        pivots["prodes_overlap_pct"] = 0.0
+        pivots["prodes_confirmado"] = False
+
     # 2c. Taxa de Recuperação sobre Base Oficial ANA 2022 (IoU >= 0.30) após filtro WorldCover
     ana_s2_covered_count = 0
     ana_recovered_count = 0
@@ -2097,7 +2481,12 @@ def audit_water_permits(cfg: dict[str, Any]) -> Path:
     if vigencia_cutoff_raw and not outorgas.empty and "valid_until" in outorgas.columns:
         cutoff_ts = pd.to_datetime(vigencia_cutoff_raw, errors="coerce")
         if pd.notna(cutoff_ts) and cutoff_ts > pd.Timestamp("2025-08-01"):
-            valid_dt = pd.to_datetime(outorgas["valid_until"], dayfirst=True, errors="coerce")
+            valid_dt = pd.to_datetime(
+                outorgas["valid_until"].astype(str).str.slice(0, 10),
+                format="mixed",
+                dayfirst=True,
+                errors="coerce",
+            )
             expired_mask = valid_dt.notna() & (valid_dt < cutoff_ts)
             n_newly_expired = int(expired_mask.sum())
             if n_newly_expired > 0:
@@ -2407,7 +2796,10 @@ def audit_water_permits(cfg: dict[str, Any]) -> Path:
     kpi.add_row(f"  • ATIVO_IRRIGANDO (NDVI mean >= {ndvi_mean_thr:.2f} ou p75 >= {ndvi_p75_thr:.2f})", f"{n_at:,} ({area_at:,.1f} ha)")
     kpi.add_row("  • INATIVO_POUSIO", f"{n_in:,} ({area_tot - area_at:,.1f} ha)")
     kpi.add_row("  • Expansão Pós-ANA 2022 (novo_pos_ana, IoU < 0.10)", f"{n_new:,} ({100.0 * n_new / max(1, n_tot):.1f}%)")
-    kpi.add_row("  • Conversão Nativa Pós-2021 (WorldCover Cropland < 15%)", f"{n_conv:,}")
+    kpi.add_row("  • Conversão Nativa Pós-2021 (MapBiomas 10m Col.4 + PRODES)", f"{n_conv:,}")
+    if n_tot and "prodes_confirmado" in pivots.columns:
+        n_prodes = int(pivots["prodes_confirmado"].fillna(False).astype(bool).sum())
+        kpi.add_row("  • PRODES Cerrado pós-2021 confirmado (>=10% área do pivô)", f"{n_prodes:,}")
     if ana_s2_covered_count > 0:
         kpi.add_row(
             f"Taxa de Recuperação sobre Base Oficial ANA 2022 (IoU >= {recovery_iou_thr:.2f})",
@@ -2618,6 +3010,11 @@ def parse_args() -> argparse.Namespace:
         default=None,
         help="Campanha anual opcional definida em configs/project_config.yaml (ex.: 2025, 2026).",
     )
+    parser.add_argument(
+        "--download-only",
+        action="store_true",
+        help="Com --step infer, apenas baixa as cenas STAC e monta os VRTs locais sem rodar GPU/YOLO.",
+    )
     return parser.parse_args()
 
 
@@ -2637,7 +3034,7 @@ def main() -> None:
     if args.step in ("train", "all"):
         weights_path = train_model(cfg, fresh=args.fresh)
     if args.step in ("infer", "all"):
-        infer_basin(cfg, weights_path=weights_path)
+        infer_basin(cfg, weights_path=weights_path, download_only=args.download_only)
     if args.step in ("audit", "analyze", "all"):
         audit_water_permits(cfg)
     if args.step in ("maps", "all"):

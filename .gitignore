@@ -50,3 +50,7 @@ coisas-salvas/
 *.qgz
 *.qgs
 .geminiignore
+
+# LGPD & Artefatos pesados locais
+data/outputs/**/*.gpkg
+data/outputs/**/*.parquet

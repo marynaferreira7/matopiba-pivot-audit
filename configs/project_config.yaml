@@ -25,6 +25,7 @@ paths:
   external_pivots_ana_shp: "data/raw/external/ANA_PivosCentrais_2022_BR_env_Metadados/ANA_PivosCentrais_2022_BR_env.shp"
   external_outorgas_sub_shp: "data/raw/external/outorgas_estaduais_subterraneas/outorgas_estaduais_subterraneas.shp"
   external_outorgas_sup_gpkg: "data/raw/external/outorgas_superficiais_ana.gpkg"
+  external_outorgas_sup_fed_shp: "data/raw/external/outorgas_federais_superficiais/outorgas_federais_superficiais.shp"
   worldcover_dir: "data/interim/worldcover"
   external_pivots_dir: "data/raw/external/pivots"
   external_ottobacias_dir: "data/raw/external/ottobacias"

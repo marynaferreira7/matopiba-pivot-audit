@@ -91,7 +91,7 @@ from qgis.core import (
 # 2. ABNT/IBGE A4 Landscape Millimetric Geometry (297 x 210 mm)
 # ---------------------------------------------------------------------------
 CRS_METRIC = "EPSG:31983"
-CRS_GEO = "EPSG:4326"
+CRS_GEO = "EPSG:4674"
 
 PAGE_W = 297.0
 PAGE_H = 210.0
@@ -1355,11 +1355,11 @@ def build_plate1_overview(
     # BLOCO 4 — ESCALA E ESPECIFICAÇÕES (Y=133.5..168.5, H=35 mm)
     scale_val = int(round(main_map.scale() / 10_000.0) * 10_000)
     tech_html_p1 = f"""
-    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 7.2pt; line-height: 1.18; color: #1E293B;">
+    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 6.9pt; line-height: 1.15; color: #1E293B;">
       <b>Projeção:</b> UTM Fuso 23S (SIRGAS 2000 / EPSG:31983)<br/>
-      <b>Grade:</b> Coordenadas Geográficas WGS 84<br/>
-      <b>Outorgas Vigentes:</b> {n_sup} Sup. + {n_sub} Sub. (355.348 m³/h)<br/>
-      <b>Sensores/Base:</b> Sentinel-2 (2025), ANA, INEMA, SICAR, IBGE
+      <b>Grade:</b> Coordenadas Geográficas (SIRGAS 2000 / EPSG:4674)<br/>
+      <b>Outorgas:</b> {n_sup} Sup. + {n_sub} Sub. (355.348 m³/h) | 0 Fed. ativas<br/>
+      <b>Base:</b> INEMA/BA + CNARH, Sentinel-2 (2025), SICAR, IBGE
     </div>
     """
     _add_scalebar_block(layout, main_map, scale_int=scale_val, units_per_seg_km=25.0, tech_html=tech_html_p1)
@@ -1400,11 +1400,13 @@ def _apply_s2_true_color_renderer(raster_lyr: QgsRasterLayer, vmin: float = 120.
         raster_lyr.brightnessFilter().setGamma(gamma)
 
 
-def _apply_ndvi_pal_labels(piv_lyr: QgsVectorLayer) -> None:
+def _apply_ndvi_pal_labels(piv_lyr: QgsVectorLayer, cobacia_filter: str | None = None) -> None:
     pal = QgsPalLayerSettings()
+    cond = "\"status_operacional\" IN ('ATIVO_IRRIGANDO', 'ATIVO') AND \"ndvi_mean\" IS NOT NULL"
+    if cobacia_filter:
+        cond = f"\"cobacia\" = '{cobacia_filter}' AND {cond}"
     pal.fieldName = (
-        "CASE WHEN \"status_operacional\" IN ('ATIVO_IRRIGANDO', 'ATIVO') "
-        "AND \"ndvi_mean\" IS NOT NULL "
+        f"CASE WHEN {cond} "
         "THEN format_number(\"ndvi_mean\", 2, 'pt') ELSE '' END"
     )
     pal.isExpression = True
@@ -1745,9 +1747,10 @@ def build_plate2_case_zoom(
     # BLOCO 4 — ESCALA E ESPECIFICAÇÕES (Y=133.5..168.5)
     scale_val = int(round(main_map.scale() / 1000.0) * 1000)
     tech_html_p2 = """
-    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 7.1pt; line-height: 1.18; color: #1E293B;">
+    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 6.7pt; line-height: 1.15; color: #1E293B;">
       <b>Rótulos internos:</b> NDVI médio físico (B08/B04) nos ativos<br/>
       <b>Projeção:</b> UTM Fuso 23S (SIRGAS 2000 / EPSG:31983)<br/>
+      <b>Grade:</b> Geográfica (SIRGAS 2000 / EPSG:4674)<br/>
       <b>Diagnóstico:</b> Forte indício sem outorga vinculada ao CAR
     </div>
     """
@@ -2051,10 +2054,10 @@ def build_plate3_expansion_esg(
     # BLOCO 4 — ESCALA E ESPECIFICAÇÕES (Y=133.5..168.5)
     scale_val = int(round(main_map.scale() / 10_000.0) * 10_000)
     tech_html_p3 = """
-    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 7.2pt; line-height: 1.18; color: #1E293B;">
+    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 6.8pt; line-height: 1.16; color: #1E293B;">
       <b>Projeção:</b> UTM Fuso 23S (SIRGAS 2000 / EPSG:31983)<br/>
-      <b>Grade:</b> Coordenadas Geográficas WGS 84<br/>
-      <b>Referência ESG:</b> ESA WorldCover 10m (v200 / 2021)<br/>
+      <b>Grade:</b> Coordenadas Geográficas (SIRGAS 2000 / EPSG:4674)<br/>
+      <b>Referência ESG:</b> MapBiomas 10m (Col. 4) + PRODES Cerrado (INPE)<br/>
       <b>Sensores/Base:</b> Sentinel-2 (2025), ANA (2022), IBGE BC250
     </div>
     """
@@ -2080,7 +2083,7 @@ def build_plate4_deforestation_zoom(
     project: QgsProject,
     audit_gpkg: Path,
     rgb_vrt_path: Path,
-    worldcover_vrt_path: Path,
+    mapbiomas_tif_path: Path,
     north_svg_path: Path,
     out_png: Path,
     target_cobacia: str = "764417",
@@ -2233,24 +2236,35 @@ def build_plate4_deforestation_zoom(
     )
     otto_inset.setRenderer(QgsRuleBasedRenderer(o_root))
 
-    # Inset 2: ANTES (2021) — ESA WorldCover 10m + magenta conversion outlines
-    wc_lyr = None
-    if worldcover_vrt_path.is_file():
-        wc_lyr = QgsRasterLayer(str(worldcover_vrt_path), "WorldCover 2021")
-        if wc_lyr.isValid():
-            wc_classes = [
-                QgsPalettedRasterRenderer.Class(10, QColor("#15803D"), "Floresta"),
-                QgsPalettedRasterRenderer.Class(20, QColor("#65A30D"), "Cerrado Arbustivo"),
-                QgsPalettedRasterRenderer.Class(30, QColor("#A3E635"), "Campo/Savana"),
-                QgsPalettedRasterRenderer.Class(40, QColor("#FDE047"), "Lavoura 2021"),
-                QgsPalettedRasterRenderer.Class(50, QColor("#EF4444"), "Urbano"),
-                QgsPalettedRasterRenderer.Class(60, QColor("#D6D3D1"), "Solo Exposto"),
-                QgsPalettedRasterRenderer.Class(80, QColor("#0284C7"), "Água"),
-                QgsPalettedRasterRenderer.Class(90, QColor("#14B8A6"), "Área Úmida"),
+    # Inset 2: ANTES (2021) — MapBiomas 10m (Col. 4) + magenta conversion outlines
+    mb_lyr = None
+    if mapbiomas_tif_path.is_file():
+        mb_lyr = QgsRasterLayer(str(mapbiomas_tif_path), "MapBiomas 10m (2021)")
+        if mb_lyr.isValid():
+            mb_classes = [
+                QgsPalettedRasterRenderer.Class(3, QColor("#1f8d49"), "Formação Florestal"),
+                QgsPalettedRasterRenderer.Class(4, QColor("#7dc975"), "Formação Savânica"),
+                QgsPalettedRasterRenderer.Class(11, QColor("#519799"), "Campo Alagado / Vereda"),
+                QgsPalettedRasterRenderer.Class(12, QColor("#d6bc74"), "Formação Campestre"),
+                QgsPalettedRasterRenderer.Class(15, QColor("#edde8e"), "Pastagem"),
+                QgsPalettedRasterRenderer.Class(18, QColor("#c27ba0"), "Agricultura"),
+                QgsPalettedRasterRenderer.Class(19, QColor("#c27ba0"), "Lavoura Temporária"),
+                QgsPalettedRasterRenderer.Class(20, QColor("#c27ba0"), "Cana"),
+                QgsPalettedRasterRenderer.Class(21, QColor("#ffefc3"), "Mosaico de Usos"),
+                QgsPalettedRasterRenderer.Class(24, QColor("#d4271e"), "Área Urbana"),
+                QgsPalettedRasterRenderer.Class(25, QColor("#db4d4f"), "Outras Áreas não Veg."),
+                QgsPalettedRasterRenderer.Class(33, QColor("#2532e4"), "Rio / Lago"),
+                QgsPalettedRasterRenderer.Class(39, QColor("#c27ba0"), "Soja"),
+                QgsPalettedRasterRenderer.Class(40, QColor("#c27ba0"), "Arroz"),
+                QgsPalettedRasterRenderer.Class(41, QColor("#c27ba0"), "Outras Lavouras Temp."),
+                QgsPalettedRasterRenderer.Class(46, QColor("#c27ba0"), "Café"),
+                QgsPalettedRasterRenderer.Class(47, QColor("#c27ba0"), "Citrus"),
+                QgsPalettedRasterRenderer.Class(48, QColor("#c27ba0"), "Outras Lavouras Perenes"),
+                QgsPalettedRasterRenderer.Class(62, QColor("#c27ba0"), "Algodão"),
             ]
-            wc_lyr.setRenderer(QgsPalettedRasterRenderer(wc_lyr.dataProvider(), 1, wc_classes))
+            mb_lyr.setRenderer(QgsPalettedRasterRenderer(mb_lyr.dataProvider(), 1, mb_classes))
         else:
-            wc_lyr = None
+            mb_lyr = None
 
     piv_conv_wc = _load_gpkg(audit_gpkg, "pivos_auditados", "_p4_conv_wc")
     piv_conv_wc.setSubsetString("coalesce(\"conversao_nativa_pos2021\", 0) = 1")
@@ -2273,23 +2287,25 @@ def build_plate4_deforestation_zoom(
     cl_root.appendChild(QgsRuleBasedRenderer.Rule(_make_hollow_outline_symbol("#64748B", 0.38, "dot"), 0, 0, "TRUE", "CARs Vizinhos / Ottobacia"))
     cars_leg.setRenderer(QgsRuleBasedRenderer(cl_root))
 
-    wc_leg = QgsVectorLayer(f"Polygon?crs={CRS_METRIC}", "WORLDCOVER 2021", "memory")
-    wl_root = QgsRuleBasedRenderer.Rule(None)
-    for wc_hex, wc_lbl in (
-        ("#15803D", "Floresta (10)"),
-        ("#65A30D", "Cerrado (20)"),
-        ("#A3E635", "Campo/Sav. (30)"),
-        ("#FDE047", "Lavoura 21 (40)"),
+    mb_leg = QgsVectorLayer(f"Polygon?crs={CRS_METRIC}", "MAPBIOMAS 10m 2021", "memory")
+    ml_root = QgsRuleBasedRenderer.Rule(None)
+    for mb_hex, mb_lbl in (
+        ("#1f8d49", "Florestal (3)"),
+        ("#7dc975", "Savânica (4)"),
+        ("#d6bc74", "Campestre (12)"),
+        ("#edde8e", "Pastagem (15)"),
+        ("#c27ba0", "Lavoura (18–41)"),
+        ("#ffefc3", "Mosaico (21)"),
     ):
-        wl_root.appendChild(
+        ml_root.appendChild(
             QgsRuleBasedRenderer.Rule(
-                QgsFillSymbol.createSimple({"color": wc_hex, "outline_color": "#64748B", "outline_width": "0.14", "outline_width_unit": "MM"}),
-                0, 0, "TRUE", wc_lbl,
+                QgsFillSymbol.createSimple({"color": mb_hex, "outline_color": "#64748B", "outline_width": "0.14", "outline_width_unit": "MM"}),
+                0, 0, "TRUE", mb_lbl,
             )
         )
-    wc_leg.setRenderer(QgsRuleBasedRenderer(wl_root))
+    mb_leg.setRenderer(QgsRuleBasedRenderer(ml_root))
 
-    for lyr in (s2_lyr, otto, cars, pivots, otto_inset, wc_lyr, piv_conv_wc, piv_leg, cars_leg, wc_leg):
+    for lyr in (s2_lyr, otto, cars, pivots, otto_inset, mb_lyr, piv_conv_wc, piv_leg, cars_leg, mb_leg):
         if lyr is not None:
             project.addMapLayer(lyr, True)
 
@@ -2333,7 +2349,7 @@ def build_plate4_deforestation_zoom(
     # BLOCO 1 — LOCALIZAÇÃO / ANTES (2021)
     ext_b764 = QgsRectangle(otto_inset.extent())
     ext_b764.scale(1.08)
-    right_lyrs = [piv_conv_wc, wc_lyr] if wc_lyr is not None else [piv_conv_wc, s2_lyr]
+    right_lyrs = [piv_conv_wc, mb_lyr] if mb_lyr is not None else [piv_conv_wc, s2_lyr]
     _build_localizacao_insets(
         layout=layout,
         main_map=main_map,
@@ -2342,7 +2358,7 @@ def build_plate4_deforestation_zoom(
         title_left=f"Ottobacia {target_cobacia} (BHO)",
         lyr_right=right_lyrs,
         ext_right=view_ext,
-        title_right="ANTES — WorldCover 2021",
+        title_right="ANTES — MapBiomas 10m (2021)",
         block_title="LOCALIZAÇÃO / ANTES (2021)",
         overview_target="main",
     )
@@ -2352,7 +2368,7 @@ def build_plate4_deforestation_zoom(
     p4_leg_specs = [
         ("PIVÔS AUDITADOS (CONTORNO)", [piv_leg], 56.8, 14.0, 1),
         ("PERÍMETROS SICAR / BHO", [cars_leg], 74.8, 10.5, 1),
-        ("WORLDCOVER 2021 (ENCARTE)", [wc_leg], 89.2, 14.0, 2),
+        ("MAPBIOMAS 10m 2021 (ENCARTE)", [mb_leg], 89.2, 14.0, 2),
     ]
     for sub_title, sub_lyrs, y_title, h_leg, cols in p4_leg_specs:
         _add_label(
@@ -2379,7 +2395,7 @@ def build_plate4_deforestation_zoom(
         ("Área Convertida (Pós-2021)", f"{fmt_br(area_conv_sub, 1)} ha ({n_conv_sub} pivôs)", "#E11D48"),
         ("Demanda Adicional (NDVI)", f"{fmt_br(dem_conv_sub, 1)} m³/h", "#0F172A"),
         ("Matrículas CAR (LGPD)", cars_val_txt, "#CA8A04"),
-        ("Referência Basal (Antes)", "ESA WorldCover 10m (2021)", "#15803D"),
+        ("Referência Basal (Antes)", "MapBiomas 10m + PRODES", "#1f8d49"),
     ]
     _add_native_stats_table(
         layout, x=COL_X + 1.5, y_start=112.4, w=COL_W - 3.0, rows_spec=rows_p4, lbl_ratio=0.48, val_pt=7.1, lbl_pt=7.0, row_h=5.0
@@ -2389,10 +2405,11 @@ def build_plate4_deforestation_zoom(
     scale_val = int(round(main_map.scale() / 1000.0) * 1000)
     seg_km = 1.0 if scale_val < 85_000 else 2.0
     tech_html_p4 = """
-    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 7.1pt; line-height: 1.18; color: #1E293B;">
+    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 6.7pt; line-height: 1.15; color: #1E293B;">
       <b>Rótulos internos:</b> NDVI médio físico (B08/B04) nos ativos<br/>
       <b>Projeção:</b> UTM Fuso 23S (SIRGAS 2000 / EPSG:31983)<br/>
-      <b>Evidência ESG:</b> Supressão pós-2021 sobre Cerrado (WorldCover)
+      <b>Grade:</b> Geográfica (SIRGAS 2000 / EPSG:4674)<br/>
+      <b>Evidência ESG:</b> MapBiomas 10m (Col. 4) + PRODES Cerrado (INPE)
     </div>
     """
     _add_scalebar_block(layout, main_map, scale_int=scale_val, units_per_seg_km=seg_km, tech_html=tech_html_p4)
@@ -2468,9 +2485,7 @@ def build_plate5_water_conflict_zoom(
     if otto_geom is None or otto_geom.isEmpty():
         raise RuntimeError(f"Ottobacia {target_cobacia} nao encontrada em ottobacias_balanco.")
 
-    # Restrict thematic view strictly to target_cobacia (23 pivots + 2 outorgas)
-    pivots.setSubsetString(f"\"cobacia\" = '{target_cobacia}'")
-
+    # Keep neighbor pivots visible with discrete outline; restrict counts/balance to target_cobacia
     out_field_map = {fld.name().lower(): fld.name() for fld in outorgas.fields()}
     flow_col = out_field_map.get("vazao_m3_h") or out_field_map.get("flow_m3_h") or out_field_map.get("vazao_outorgada_m3_h")
 
@@ -2488,6 +2503,8 @@ def build_plate5_water_conflict_zoom(
     focus_rect = QgsRectangle()
     focus_rect.setMinimal()
     for f in pivots.getFeatures():
+        if str(f["cobacia"] or "") != target_cobacia:
+            continue
         g = f.geometry()
         if g is not None and not g.isEmpty():
             focus_rect.combineExtentWith(g.boundingBox())
@@ -2536,6 +2553,8 @@ def build_plate5_water_conflict_zoom(
     dem_at_sub = 0.0
 
     for f in pivots.getFeatures():
+        if str(f["cobacia"] or "") != target_cobacia:
+            continue
         g = f.geometry()
         if g is None or g.isEmpty():
             continue
@@ -2579,12 +2598,21 @@ def build_plate5_water_conflict_zoom(
     )
 
     piv_root = QgsRuleBasedRenderer.Rule(None)
+    # Discrete outline for neighboring ottobacia pivots (outside 764952 balance)
+    piv_root.appendChild(
+        QgsRuleBasedRenderer.Rule(
+            _make_hollow_outline_symbol("#CBD5E1", 0.30, "dot"),
+            0, 0, f"COALESCE(\"cobacia\", '') <> '{target_cobacia}'",
+            "Ottobacia vizinha (fora do balanço)",
+        )
+    )
     # Mandatory rule: INATIVO_POUSIO always gray dashed, never red/orange
     if n_pousio_vis > 0:
         piv_root.appendChild(
             QgsRuleBasedRenderer.Rule(
                 _make_hollow_outline_symbol("#94A3B8", 0.42, "dash"),
-                0, 0, "\"status_operacional\" = 'INATIVO_POUSIO' OR \"status_operacional\" NOT IN ('ATIVO_IRRIGANDO', 'ATIVO')",
+                0, 0,
+                f"\"cobacia\" = '{target_cobacia}' AND (\"status_operacional\" = 'INATIVO_POUSIO' OR \"status_operacional\" NOT IN ('ATIVO_IRRIGANDO', 'ATIVO'))",
                 f"Inativo / Pousio ({n_pousio_vis})",
             )
         )
@@ -2594,12 +2622,12 @@ def build_plate5_water_conflict_zoom(
                 QgsRuleBasedRenderer.Rule(
                     _make_hollow_outline_symbol(hex_c, lw, "solid", "#0F172A", lw + 0.42, 175),
                     0, 0,
-                    f"\"status_operacional\" IN ('ATIVO_IRRIGANDO', 'ATIVO') AND \"status_auditoria\" = '{code}'",
+                    f"\"cobacia\" = '{target_cobacia}' AND \"status_operacional\" IN ('ATIVO_IRRIGANDO', 'ATIVO') AND \"status_auditoria\" = '{code}'",
                     f"{label} ({vis_counts[code]})",
                 )
             )
     pivots.setRenderer(QgsRuleBasedRenderer(piv_root))
-    _apply_ndvi_pal_labels(pivots)
+    _apply_ndvi_pal_labels(pivots, cobacia_filter=target_cobacia)
 
     # Outorgas symbology + flow rate PAL labels (strictly on out_sub)
     out_root = QgsRuleBasedRenderer.Rule(None)
@@ -2665,6 +2693,12 @@ def build_plate5_water_conflict_zoom(
             pl_root.appendChild(QgsRuleBasedRenderer.Rule(_make_hollow_outline_symbol(hex_c, lw, "solid"), 0, 0, "TRUE", f"{label} ({vis_counts[code]})"))
     if n_pousio_vis > 0:
         pl_root.appendChild(QgsRuleBasedRenderer.Rule(_make_hollow_outline_symbol("#64748B", 0.42, "dash"), 0, 0, "TRUE", f"Inativo / Pousio ({n_pousio_vis})"))
+    pl_root.appendChild(
+        QgsRuleBasedRenderer.Rule(
+            _make_hollow_outline_symbol("#CBD5E1", 0.30, "dot"),
+            0, 0, "TRUE", "Bacia vizinha (fora)",
+        )
+    )
     piv_leg.setRenderer(QgsRuleBasedRenderer(pl_root))
 
     out_leg = QgsVectorLayer(f"Point?crs={CRS_METRIC}", "OUTORGAS VIGENTES", "memory")
@@ -2795,9 +2829,11 @@ def build_plate5_water_conflict_zoom(
     scale_val = int(round(main_map.scale() / 1000.0) * 1000)
     seg_km = 1.0 if scale_val < 65_000 else 2.0
     tech_html_p5 = """
-    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 7.1pt; line-height: 1.18; color: #1E293B;">
-      <b>Rótulos internos:</b> NDVI físico (ativos) e vazão outorgada (m³/h)<br/>
+    <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 6.7pt; line-height: 1.13; color: #1E293B;">
+      <b>Rótulos:</b> NDVI físico (ativos) e vazão outorgada (m³/h)<br/>
       <b>Projeção:</b> UTM Fuso 23S (SIRGAS 2000 / EPSG:31983)<br/>
+      <b>Grade:</b> Geográfica (SIRGAS 2000 / EPSG:4674)<br/>
+      <b>Cobertura:</b> INEMA/BA + CNARH (0 out. fed. na BHO 764 +5km)<br/>
       <b>Sensores/Base:</b> Sentinel-2 (2025), ANA, INEMA, SICAR, IBGE
     </div>
     """
@@ -3064,7 +3100,7 @@ def build_plate6_temporal_diff_2025_2026(
     tech_html_p6 = """
     <div style="font-family: 'DejaVu Sans', Arial, sans-serif; font-size: 7.1pt; line-height: 1.18; color: #1E293B;">
       <b>Projeção:</b> UTM Fuso 23S (SIRGAS 2000 / EPSG:31983)<br/>
-      <b>Grade:</b> Coordenadas Geográficas WGS 84<br/>
+      <b>Grade:</b> Coordenadas Geográficas (SIRGAS 2000 / EPSG:4674)<br/>
       <b>Matching Temporal:</b> STRtree IoU &ge; 0,25 (2025 vs. 2026)<br/>
       <b>Sensores/Base:</b> Sentinel-2 (2025/2026), ANA, INEMA, IBGE
     </div>
@@ -3117,7 +3153,7 @@ def main() -> None:
     t0 = time.perf_counter()
     audit_gpkg, inputs_gpkg, rgb_vrt = _resolve_paths_from_yaml_light(args.config)
     hidro_gpkg = Path("data/raw/external/hidrografia_bho_764.gpkg").resolve()
-    worldcover_vrt = Path("data/interim/worldcover/esa_worldcover_2021_10m_wgs84.vrt").resolve()
+    mapbiomas_tif = Path("data/raw/external/mapbiomas_10m_2021_bho764.tif").resolve()
     diff_gpkg = Path("data/outputs/temporal_diff_2025_2026.gpkg").resolve()
     rgb_2026_vrt = Path("data/interim/s2_infer_2026/correntina_2026_true_color_rgb.vrt").resolve()
     if not rgb_2026_vrt.is_file():
@@ -3168,7 +3204,7 @@ def main() -> None:
                 project=project,
                 audit_gpkg=audit_gpkg,
                 rgb_vrt_path=rgb_vrt,
-                worldcover_vrt_path=worldcover_vrt,
+                mapbiomas_tif_path=mapbiomas_tif,
                 north_svg_path=north_svg_path,
                 out_png=assets_dir / "04_zoom_desmatamento_764417.png",
                 target_cobacia="764417",
@@ -3189,7 +3225,7 @@ def main() -> None:
                 f"[PyQGIS] Aviso: VRT Sentinel-2 2025 ausente ({rgb_vrt}); pulando Folhas 02-05 (PNGs existentes em assets/ preservados).",
                 flush=True,
             )
-        if diff_gpkg.is_file():
+        if diff_gpkg.is_file() and rgb_2026_vrt.is_file():
             build_plate6_temporal_diff_2025_2026(
                 project=project,
                 diff_gpkg=diff_gpkg,
@@ -3198,6 +3234,11 @@ def main() -> None:
                 north_svg_path=north_svg_path,
                 out_png=assets_dir / "06_dinamica_seca_2025_2026.png",
                 target_cobacia="764267",
+            )
+        elif diff_gpkg.is_file():
+            print(
+                f"[PyQGIS] Aviso: VRT Sentinel-2 2026 ausente ({rgb_2026_vrt}); pulando Folha 06 (PNG existente em assets/ preservado).",
+                flush=True,
             )
     finally:
         QgsProject.instance().clear()
