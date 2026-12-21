@@ -1,6 +1,11 @@
-# MATOPIBA Pivot Audit — Segmentação de Pivôs Centrais (`YOLOv11l-seg`) & Auditoria Hídrica em Domínio Duplo na Bacia do Rio Corrente (BA)
+# MATOPIBA Pivot Audit — Auditoria de Risco Hídrico, ESG e Fundiário na Bacia do Rio Corrente (BA)
 
-Pipeline modular em Python para detecção e segmentação geométrica de pivôs centrais em composições **Sentinel-2 L2A RGB Verdadeiro (`B04, B03, B02`, padrão Copernicus com correção gamma `1.8`, `BOA_ADD_OFFSET = 0.0`)** usando **YOLOv11 Large (`yolo11l-seg.pt`, classe única `0: pivot`)**, pós-filtro geométrico orbital com **ESA WorldCover 10m** (expurgo das `272` dolinas/veredas), auditoria ESG de supressão de Cerrado pós-2021 com **MapBiomas Cobertura 10m (Col. 4, 2021) + PRODES Cerrado (INPE)**, classificação operacional física pós-inferência via **NDVI bruto em `uint16` (`B08, B04`)** e auditoria jurídico-hídrica em domínio duplo (**CNARH40 / ANA + INEMA-BA**: captações **Subterrâneas** no Aquífero Urucuia e **Superficiais** nas calhas estaduais/federais) na **Bacia Hidrográfica do Rio Corrente** (`prefixo BHO 764`, `34.712,7 km²`, `531` Ottobacias Nível 6, `EPSG:31983` — SIRGAS 2000 / UTM 23S).
+Auditoria geoespacial independente com visão computacional sobre **`125.717,4 ha`** irrigáveis na seca de 2025 (`1.061` pivôs) e **`165.650,8 ha`** na seca de 2026 (`1.363` pivôs) na **Bacia Hidrográfica do Rio Corrente** (`34.712,7 km²`, `531` Ottobacias Nível 6). Entre 2025 e 2026, os pivôs ativos em conflito pós-SICAR saltaram de **`46` para `96` (`+108,7%`)**, o monitoramento apontou **`158` conversões sobre Cerrado nativo pós-2021** (`95` na baseline 2025 via MapBiomas 10m + PRODES Cerrado) e cabeceiras críticas atingiram **sobrecarga hídrica de `6,16x`** (Ottobacia `764952`).
+
+> **Enquadramento de Risco Regulatório, Financeiro e ESG:**
+> - **Conformidade Legal (Lei nº 9.433/1997 e INEMA-BA):** A Política Nacional de Recursos Hídricos e as normas de outorga estadual sujeitam captações sem portaria vigente (ou acima da vazão autorizada) a autuação, embargo e suspensão de uso em períodos de escassez.
+> - **Risco de Produtividade e Garantia:** Em sub-bacias sobrecarregadas (ex.: `764952`, com déficit de `-5.156,0 m³/h` e sobrecarga de `6,16x`) e com salto de demanda interanual de `+57,2%`, lavouras irrigadas enfrentam maior exposição a restrições de bombeamento, perda de produtividade e comprometimento de garantias de crédito rural.
+> - **Risco Comercial e ESG:** Pivôs implantados sobre vegetação nativa pós-2021 (`95` em 2025; `158` em 2026) elevam o risco de bloqueio em originação, exportação e financiamento verde diante de políticas de desmatamento zero e rastreabilidade socioambiental.
 
 > **Cobertura Regulatória:** Base consolidada **INEMA/BA** e **CNARH** (`140` outorgas superficiais estaduais e `512` subterrâneas no Aquífero Urucuia), após verificação de ausência de outorgas de domínio federal (`ANA`) ativas no recorte da BHO `764` (incluindo buffer de `5 km`).
 
@@ -71,21 +76,26 @@ Pipeline modular em Python para detecção e segmentação geométrica de pivôs
 
 | Etapa | Módulo / Comando | Descrição |
 | :--- | :--- | :--- |
-| **01. Ingestão Vetorial** | [`src/01_ingest_vectors.py`](src/01_ingest_vectors.py) | Carrega localmente em `EPSG:31983` as **Ottobacias BHO Nível 6** (`geoft_bho_ach_otto_nivel_06.gpkg`, prefixo `764` + coluna `cobacia_n4`), **Pivôs Oficiais ANA 2022** (`ANA_PivosCentrais_2022_BR_env.shp`, buffer `+2 km`, deduplicados via `STRtree`) e **Outorgas Unificadas** Subterrâneas (`INEMA-BA`) + Superficiais (`ANA`), com filtro jurídico de deferimento (`Outorgado` / `Uso Insignificante`) e separação entre `outorgas_irrigacao` (vigentes) e `outorgas_irrigacao_vencidas`. |
-| **02. Dataset & STAC** | [`src/02_build_dataset.py`](src/02_build_dataset.py) | Arquitetura **Download-Once + Local VRT** (AWS Earth Search `sentinel-2-l2a`, `BOA_ADD_OFFSET = 0.0`, 1 cena limpa por tile MGRS) baixando `B04, B03, B02` (RGB) + `B08` (NIR para NDVI). Gera chips `640x640` True Color Copernicus (`[100, 2500]`, `gamma=1.8`) em grade regular de `4800 m` (`480 px`), classe única `0: pivot`, travas de NoData bruto e `assert` de sobreposição (`<= 20%`). |
+| **01. Ingestão Vetorial** | [`src/01_ingest_vectors.py`](src/01_ingest_vectors.py) | Carrega localmente em `EPSG:31983` (SIRGAS 2000 / UTM 23S) as **Ottobacias BHO Nível 6** (`geoft_bho_ach_otto_nivel_06.gpkg`, prefixo `764` + coluna `cobacia_n4`), **Pivôs Oficiais ANA 2022** (`ANA_PivosCentrais_2022_BR_env.shp`, buffer `+12 km`, deduplicados via `STRtree`) e **Outorgas Unificadas** Subterrâneas (`INEMA-BA`) + Superficiais (`ANA`), com filtro jurídico de deferimento (`Outorgado` / `Uso Insignificante`) e separação entre `outorgas_irrigacao` (vigentes) e `outorgas_irrigacao_vencidas`. |
+| **02. Dataset & STAC** | [`src/02_build_dataset.py`](src/02_build_dataset.py) | Arquitetura **Download-Once + Local VRT** (AWS Earth Search `sentinel-2-l2a`, `BOA_ADD_OFFSET = 0.0`, 1 cena limpa por tile MGRS) baixando `B04, B03, B02` (RGB) + `B08` (NIR para NDVI). Gera chips `640x640` True Color Copernicus (`clip [100, 2500]`, `gamma = 1.8`) em grade regular de `4800 m` (`480 px`), classe única `0: pivot`, travas de NoData bruto e `assert` de sobreposição (`<= 20%`). |
 | **03. Treinamento GPU** | [`src/03_train_yolo.py`](src/03_train_yolo.py) / [`src/pipeline_pivos.py`](src/pipeline_pivos.py) | Treina `yolo11l-seg.pt` em RGB verdadeiro (`amp=True`, `AdamW`, `lr0=0.001`, `cos_lr=True`, `mask_ratio=2`, `overlap_mask=False`, `degrees=90.0`) com retomada automática (`last.pt`) e fallback OOM em 2 estágios na RTX 4060 (8 GB VRAM). |
-| **04. Inferência na Bacia** | [`src/04_infer_basin.py`](src/04_infer_basin.py) / [`src/pipeline_pivos.py`](src/pipeline_pivos.py) | Janela deslizante `640x640` (`stride=480`, `conf=0.55`, `batch=16`, prefetch assíncrono em 6 threads, conversão obrigatória `RGB -> BGR` para `YOLO.predict(ndarray)`) guiada estritamente pela geometria da bacia `764` (+1 km), **Spatial NMS** border-aware, filtros físicos (`area >= 8 ha`, `Polsby-Popper >= 0.32` preservando geminados `>= 60 ha` & `conf >= 0.65`) e NDVI físico `uint16` (`B08/B04`, `ATIVO_IRRIGANDO` se `ndvi_mean >= 0.32` ou `ndvi_p75 >= 0.42`). |
-| **05. Auditoria Hídrica & Fundiária** | [`src/05_conflict_analysis.py`](src/05_conflict_analysis.py) / [`src/pipeline_pivos.py`](src/pipeline_pivos.py) | Pós-filtro geométrico **ESA WorldCover 10m** (expurgo das `272` dolinas/veredas), auditoria ESG de supressão de Cerrado pós-2021 via **MapBiomas Cobertura 10m (Col. 4, 2021) + PRODES Cerrado (INPE)**, enriquecimento fundiário **SICAR / CEFIR-BA** (`enrich_with_sicar`, 11 municípios, tolerância `+100 m` na calha do rio, regra anti-gleba-mãe sobreposta e invariante `1:1`), classificação jurídico-hídrica em **6 níveis** (`REGULAR_DIRETO`, `REGULAR_ADUCAO_MESMO_CAR`, `POSSIVEL_ADUCAO_CURTA`, `POSSIVEL_ADUCAO_LONGA`, `OUTORGA_VENCIDA_PROXIMA`, `FORTE_INDICIO_SEM_OUTORGA`), demanda `NDVI -> Kc` (`2.5–5.8 mm/dia / 0.85` em `20 h/dia`), balanço por Ottobacia Nível 6 + resumo `cobacia_n4` e pacote **QGIS** (`pivos_auditados`, `ottobacias_balanco`, `outorgas_irrigacao`, `outorgas_irrigacao_vencidas`, `imoveis_car_auditados` + estilos `.qml`). |
+| **04. Inferência na Bacia** | [`src/04_infer_basin.py`](src/04_infer_basin.py) / [`src/pipeline_pivos.py`](src/pipeline_pivos.py) | Janela deslizante `640x640` (`stride=480`, `conf=0.55`, `batch=16`, prefetch assíncrono em 6 threads, conversão obrigatória `RGB -> BGR` para `YOLO.predict(ndarray)`) guiada estritamente pela geometria da bacia `764` (+1 km), **Spatial NMS** border-aware, filtros físicos (`area >= 8 ha`, `Polsby-Popper >= 0.32` preservando geminados `>= 60 ha` & `conf >= 0.65`) e classificação operacional física via **NDVI bruto em `uint16` (`B08/B04`)** (`ATIVO_IRRIGANDO` se `ndvi_mean >= 0.32` ou `ndvi_p75 >= 0.42`). Suporta campanhas anuais via `--campaign 2025` / `--campaign 2026`. |
+| **05. Auditoria Hídrica, Fundiária & ESG** | [`src/05_conflict_analysis.py`](src/05_conflict_analysis.py) / [`src/pipeline_pivos.py`](src/pipeline_pivos.py) | Pós-filtro geométrico **ESA WorldCover 10m** (expurgo das `272` dolinas/veredas), auditoria ESG de supressão de Cerrado pós-2021 via **MapBiomas Cobertura 10m (Col. 4, 2021) + PRODES Cerrado (INPE)**, enriquecimento fundiário **SICAR / CEFIR-BA** (`enrich_with_sicar`, 11 municípios, tolerância `+100 m` na calha do rio, regra anti-gleba-mãe sobreposta e invariante `1:1`), classificação jurídico-hídrica em **6 níveis** (`REGULAR_DIRETO`, `REGULAR_ADUCAO_MESMO_CAR`, `POSSIVEL_ADUCAO_CURTA`, `POSSIVEL_ADUCAO_LONGA`, `OUTORGA_VENCIDA_PROXIMA`, `FORTE_INDICIO_SEM_OUTORGA`), demanda `NDVI -> Kc` (`2.5–5.8 mm/dia / 0.85` em `20 h/dia`), balanço por Ottobacia Nível 6 + resumo `cobacia_n4` e pacote **QGIS** (`pivos_auditados`, `ottobacias_balanco`, `outorgas_irrigacao`, `outorgas_irrigacao_vencidas`, `imoveis_car_auditados` + estilos `.qml`). |
+| **06a. Recortes S2 de Zoom** | [`src/06a_fetch_zoom_s2_cutouts.py`](src/06a_fetch_zoom_s2_cutouts.py) | Baixa e recorta cirurgicamente os tiles MGRS Sentinel-2 L2A RGB (`B04, B03, B02`, `EPSG:31983`, `uint16`, `offset = 0`) das janelas de zoom das Folhas `02–05` (2025) e `06` (2026) via download HTTP local verificado + VRTs. |
+| **06. Pranchas Cartográficas** | [`src/06_generate_maps.py`](src/06_generate_maps.py) / `pixi run maps` | Gera as **6 pranchas executivas ABNT A4 Paisagem (`300 DPI`)** em **PyQGIS nativo headless** (`QgsPrintLayout`), cobrindo panorama da bacia (`01`), auditoria SICAR `764629` (`02`), expansão/ESG (`03`), zoom de desmatamento `764417` (`04`), sobrecarga hídrica `764952` (`05`) e dinâmica interanual 2025–2026 (`06`). |
+| **07. Diff Interanual (v2.0)** | [`src/07_temporal_diff.py`](src/07_temporal_diff.py) | Compara `pivos_auditados` e `ottobacias_balanco` entre **Seca 2025** e **Seca 2026** via `shapely.STRtree` (`IoU >= 0.25`), classifica `NOVO_2026`, `REATIVADO_2026`, `DESATIVADO_POUSIO`, `PERSISTENTE_ATIVO` e `PERSISTENTE_POUSIO`, e exporta `temporal_diff_2025_2026.gpkg` e `temporal_diff_ottobacias_2025_2026.csv`. |
+| **07b. Pacote de Entrega** | [`src/07_export_delivery_pack.py`](src/07_export_delivery_pack.py) | Consolida as 6 pranchas no PDF final (`assets/matopiba_pivot_audit_bho764_completo.pdf`) e gera o carrossel social executivo (`4` slides `1080x1350` em `assets/social_carousel/`). |
 
-- **Paridade Radiométrica e Inferência:** Conversão obrigatória `RGB -> BGR` ao passar arrays `np.ndarray` para `YOLO.predict()` e `BOA_ADD_OFFSET = 0.0` nos COGs Sentinel-2 L2A da AWS Earth Search (detalhes em [`docs/raster_and_yolo.md`](docs/raster_and_yolo.md)).
+- **Paridade Radiométrica e CRS:** Todas as camadas vetoriais e VRTs operam em **`EPSG:31983`** (SIRGAS 2000 / UTM 23S). O YOLOv11 consome exclusivamente **RGB True Color (`B04, B03, B02`)** com `clip [100, 2500]`, `gamma = 1.8` e conversão obrigatória `RGB -> BGR` ao passar arrays `np.ndarray` para `YOLO.predict()`. Os COGs `sentinel-2-l2a` da AWS Earth Search já chegam compensados (**`BOA_ADD_OFFSET = 0.0`**), e a banda `B08` (NIR em **`uint16` bruto**) é reservada exclusivamente ao NDVI físico pós-inferência (detalhes em [`docs/raster_and_yolo.md`](docs/raster_and_yolo.md)).
 
 ---
 
-## 4. Alinhamento Temporal Treino vs. Inferência
+## 4. Alinhamento Temporal Treino vs. Inferência (`v2.0`)
 
-Para evitar falsos negativos causados por pivôs construídos após o levantamento oficial da ANA:
+Para evitar falsos negativos causados por pivôs construídos após o levantamento oficial da ANA e padronizar a comparação interanual:
 - **Treinamento (`train_date_range: "2022-06-01/2022-09-30"`)**: utiliza cenas Sentinel-2 da estação seca de **2022**, em correspondência temporal **1:1** com a camada oficial `Pivôs Centrais - 2022` da ANA.
-- **Inferência & Auditoria (`infer_date_range: "2025-06-01/2025-09-30"`)**: aplica o modelo treinado sobre a estação seca consolidada de **2025**, identificando automaticamente novos pivôs implantados após 2022 (`novo_pos_ana = True`) e conversões sobre vegetação nativa pós-2021 (`conversao_nativa_pos2021 = True`).
+- **Inferência & Auditoria — Seca 2025 (`campaigns.2025.date_range: "2025-06-01/2025-09-30"`, `vigencia_cutoff: "2025-08-01"`)**: baseline da bacia (`1.061` pivôs, `125.717,4 ha`), identificando novos pivôs pós-ANA (`novo_pos_ana = True`) e conversões sobre vegetação nativa pós-2021 (`conversao_nativa_pos2021 = True`, via MapBiomas 10m + PRODES Cerrado).
+- **Inferência & Auditoria — Seca 2026 (`campaigns.2026.date_range: "2026-06-01/2026-09-30"`, `vigencia_cutoff: "2026-08-01"`)**: segunda campanha operacional (`1.363` pivôs, `165.650,8 ha`), cruzada contra a baseline 2025 pelo módulo [`src/07_temporal_diff.py`](src/07_temporal_diff.py) para separar expansão física (`NOVO_2026`) de reativação de pivôs em pousio (`REATIVADO_2026`).
 
 ---
 
@@ -94,21 +104,35 @@ Para evitar falsos negativos causados por pivôs construídos após o levantamen
 Gerenciado via [`pixi.toml`](pixi.toml) (`conda-forge` para stack geoespacial C++ + PyPI `cu132` para PyTorch + cuDNN 9):
 
 ```bash
-# Instalar ambiente e validar RTX 4060 (Tensor Cores FP16)
+# 0. Instalar ambiente e validar RTX 4060 (Tensor Cores FP16)
 pixi install
 pixi run check-gpu
 
 # 1. Ingestão vetorial local (Ottobacias Nível 6, ANA 2022, Outorgas Subterrâneas + Superficiais)
-pixi run python src/pipeline_pivos.py --step ingest
+pixi run ingest
 
 # 2. Construção do dataset 640x640 (2022) e treinamento YOLOv11l-seg
 pixi run dataset
-pixi run python src/pipeline_pivos.py --step train --config configs/project_config.yaml --fresh
+pixi run train
 
-# 3. Inferência na Bacia do Rio Corrente (2025), Auditoria Hídrica/Fundiária e Pranchas 300 DPI
-pixi run python src/pipeline_pivos.py --step infer
-pixi run python src/pipeline_pivos.py --step analyze
-pixi run python src/pipeline_pivos.py --step maps
+# 3. Campanha Seca 2025 (Baseline) — Inferência e Auditoria Hídrica, Fundiária e ESG
+pixi run python src/pipeline_pivos.py --step infer --campaign 2025
+pixi run python src/pipeline_pivos.py --step analyze --campaign 2025
+
+# 4. Campanha Seca 2026 (Monitoramento Interanual) — Inferência e Auditoria
+pixi run python src/pipeline_pivos.py --step infer --campaign 2026
+pixi run python src/pipeline_pivos.py --step analyze --campaign 2026
+
+# 5. Dinâmica Interanual Seca 2025 vs. Seca 2026 (STRtree IoU >= 0,25)
+pixi run python src/07_temporal_diff.py
+
+# 6. Recortes Sentinel-2 RGB de zoom, Pranchas ABNT 300 DPI e Pacote de Entrega (PDF + Slides)
+pixi run python src/06a_fetch_zoom_s2_cutouts.py
+pixi run maps
+pixi run python src/07_export_delivery_pack.py
+
+# Verificação estática do código
+pixi run lint
 ```
 
 ---
